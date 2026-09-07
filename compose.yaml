@@ -1,0 +1,18 @@
+services:
+
+  postgres:
+    image: postgres:16
+    container_name: faultforge-postgres
+    environment:
+      POSTGRES_USER: faultforge
+      POSTGRES_PASSWORD: faultforge_dev
+      POSTGRES_DB: faultforge
+    ports:
+      - "5433:5432"
+    volumes:
+      - faultforge-postgres-data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+volumes:
+  faultforge-postgres-data:
+    external: true

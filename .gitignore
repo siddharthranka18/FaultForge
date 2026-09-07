@@ -1,0 +1,52 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.env
+
+# Node
+node_modules/
+npm-debug.log*
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Runtime data
+data/runtime/
+runtime/
+tmp/
+
+# Databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Docker
+docker-data/
+volumes/
+
+# Observability runtime data
+observability/**/data/
+observability/**/storage/
+
+# Evaluation generated output
+evaluation/reports/generated/
+
+# Model/cache data
+models/cache/
+.cache/
+
+# Generated files
+*.tmp
+*.bak
