@@ -22,6 +22,15 @@ services:
       - faultforge-redis-data:/data
     restart: unless-stopped
 
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: faultforge-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    restart: unless-stopped
+
 volumes:
   faultforge-postgres-data:
     external: true
