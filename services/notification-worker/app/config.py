@@ -1,0 +1,18 @@
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+DATABASE_URL: str = os.getenv("DATABASE_URL", "postgresql://faultforge:faultforge_dev@127.0.0.1:5433/faultforge_notifications")
+
+REDIS_HOST: str = os.getenv("REDIS_HOST", "127.0.0.1")
+REDIS_PORT: int = int(os.getenv("REDIS_PORT", "6379"))
+REDIS_QUEUE: str = os.getenv("REDIS_QUEUE", "notification_jobs")
+
+WORKER_ID: str = os.getenv("WORKER_ID", "notification-worker-1")
+
+POLL_TIMEOUT: int = int(os.getenv("POLL_TIMEOUT", "5"))
+MAX_RETRIES: int = int(os.getenv("MAX_RETRIES", "3"))
+
+SIMULATE_PROVIDER_FAILURE: bool = os.getenv("SIMULATE_PROVIDER_FAILURE", "false").lower() == "true"
+PROCESSING_DELAY_SECONDS: float = float(os.getenv("PROCESSING_DELAY_SECONDS", "0"))

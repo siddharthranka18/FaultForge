@@ -1,0 +1,243 @@
+"""
+worker.py — FaultForge Notification Worker: Redis consumer loop.
+
+Run with:
+    python -m app.worker
+
+This is a pure background worker. It does NOT run a web server.
+The FastAPI health/API server is a separate process:
+
+    uvicorn app.main:app --reload --port 8003
+
+Graceful shutdown is handled via SIGTERM and KeyboardInterrupt.
+"""
+
+import logging
+import signal
+import time
+from typing import Optional
+
+from pydantic import ValidationError
+
+from app import config
+from app.db.repository import (
+    create_notification,
+    get_notification_by_event_id,
+    update_notification_status,
+    increment_retry_count,
+)
+from app.queue.redis_client import connect_redis, dequeue_notification, enqueue_notification
+from app.schemas import NotificationJob, NotificationStatus
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s — %(message)s",
+)
+log = logging.getLogger("notification-worker")
+
+# ---------------------------------------------------------------------------
+# Simulated notification provider
+# ---------------------------------------------------------------------------
+
+def send_notification(job: NotificationJob) -> None:
+    """Simulate sending a notification.
+
+    Raises RuntimeError when SIMULATE_PROVIDER_FAILURE is true so the
+    worker's retry logic is exercised deterministically.
+    """
+    if config.SIMULATE_PROVIDER_FAILURE:
+        raise RuntimeError(
+            f"[SIMULATED FAILURE] Provider rejected notification for event {job.event_id}"
+        )
+    # Real integration would go here (SendGrid, Twilio, SNS, etc.)
+    log.info(
+        f"[provider] Notification sent — event_id={job.event_id} "
+        f"type={job.notification_type} recipient={job.recipient}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Per-job processing logic
+# ---------------------------------------------------------------------------
+
+def process_job(raw_job: dict) -> None:
+    """Validate, check idempotency, and process a single notification job."""
+
+    # 1. Validate schema
+    try:
+        job = NotificationJob(**raw_job)
+    except ValidationError as exc:
+        log.error(f"[worker] Invalid job payload — discarding: {exc}")
+        return
+
+    log.info(
+        f"[worker] Processing job event_id={job.event_id} "
+        f"order_id={job.order_id} retry_count={job.retry_count}"
+    )
+
+    # 2. Idempotency check
+    existing = get_notification_by_event_id(job.event_id)
+    if existing:
+        # existing[6] is the status column (0-indexed matches _SELECT_COLUMNS order)
+        existing_status = existing[6]
+        if existing_status == NotificationStatus.SENT:
+            log.info(
+                f"[worker] Duplicate detected — event_id={job.event_id} "
+                f"already SENT. Ignoring."
+            )
+            return
+        if existing_status == NotificationStatus.FAILED:
+            log.info(
+                f"[worker] event_id={job.event_id} already FAILED (max retries). Ignoring."
+            )
+            return
+        # If PENDING or PROCESSING (e.g. worker crashed mid-flight), continue processing
+        log.info(
+            f"[worker] Resuming processing for event_id={job.event_id} status={existing_status}"
+        )
+    else:
+        # 3. Create initial record in DB
+        create_notification(
+            event_id=job.event_id,
+            order_id=job.order_id,
+            recipient=job.recipient,
+            notification_type=job.notification_type,
+            message=job.message,
+            status=NotificationStatus.PENDING,
+        )
+
+    # 4. Mark as PROCESSING
+    update_notification_status(job.event_id, NotificationStatus.PROCESSING)
+
+    # 5. Optional configurable delay (for backlog scenario testing)
+    if config.PROCESSING_DELAY_SECONDS > 0:
+        log.info(
+            f"[worker] Applying processing delay of {config.PROCESSING_DELAY_SECONDS}s "
+            f"for event_id={job.event_id}"
+        )
+        time.sleep(config.PROCESSING_DELAY_SECONDS)
+
+    # 6. Attempt provider call
+    try:
+        send_notification(job)
+        update_notification_status(job.event_id, NotificationStatus.SENT)
+        log.info(f"[worker] SUCCESS — event_id={job.event_id} marked SENT")
+
+    except Exception as exc:
+        failure_reason = str(exc)
+        log.warning(
+            f"[worker] Provider failure — event_id={job.event_id} "
+            f"attempt={job.retry_count + 1}/{config.MAX_RETRIES}: {failure_reason}"
+        )
+
+        # Increment retry count in DB
+        updated = increment_retry_count(job.event_id)
+        new_retry_count = updated[7] if updated else job.retry_count + 1  # column 7 = retry_count
+
+        if new_retry_count >= config.MAX_RETRIES:
+            # Exhausted retries — mark FAILED permanently
+            update_notification_status(
+                job.event_id,
+                NotificationStatus.FAILED,
+                failure_reason=failure_reason,
+            )
+            log.error(
+                f"[worker] FAILED (max retries reached) — "
+                f"event_id={job.event_id} retry_count={new_retry_count}"
+            )
+        else:
+            # Re-queue with incremented retry_count embedded in payload
+            log.info(
+                f"[worker] Re-queuing event_id={job.event_id} "
+                f"retry_count={new_retry_count}"
+            )
+            try:
+                redis_client = connect_redis()
+                retry_payload = job.model_dump()
+                retry_payload["retry_count"] = new_retry_count
+                enqueue_notification(redis_client, retry_payload)
+                redis_client.close()
+            except Exception as redis_exc:
+                log.error(
+                    f"[worker] Could not re-queue event_id={job.event_id}: {redis_exc}"
+                )
+            # Reset status back to PENDING so next pick-up can take over
+            update_notification_status(job.event_id, NotificationStatus.PENDING)
+
+
+# ---------------------------------------------------------------------------
+# Main worker loop
+# ---------------------------------------------------------------------------
+
+_shutdown = False
+
+
+def _handle_signal(signum, frame):
+    global _shutdown
+    log.info(f"[worker] Received signal {signum} — initiating graceful shutdown ...")
+    _shutdown = True
+
+
+def run_worker() -> None:
+    """Connect to Redis and block-poll for notification jobs until shutdown."""
+    log.info(
+        f"[worker] Starting — worker_id={config.WORKER_ID} "
+        f"queue={config.REDIS_QUEUE} poll_timeout={config.POLL_TIMEOUT}s "
+        f"max_retries={config.MAX_RETRIES} "
+        f"simulate_failure={config.SIMULATE_PROVIDER_FAILURE} "
+        f"processing_delay={config.PROCESSING_DELAY_SECONDS}s"
+    )
+
+    redis_client: Optional[object] = None
+    while not _shutdown:
+        # Reconnect if needed
+        if redis_client is None:
+            try:
+                redis_client = connect_redis()
+                log.info("[worker] Redis connected.")
+            except Exception as exc:
+                log.error(f"[worker] Redis unavailable — retrying in 5s: {exc}")
+                time.sleep(5)
+                continue
+
+        try:
+            raw_job = dequeue_notification(redis_client, timeout=config.POLL_TIMEOUT)
+        except Exception as exc:
+            log.error(f"[worker] Redis error during dequeue — reconnecting: {exc}")
+            try:
+                redis_client.close()
+            except Exception:
+                pass
+            redis_client = None
+            continue
+
+        if raw_job is None:
+            # Timeout elapsed with no job — loop again
+            continue
+
+        try:
+            process_job(raw_job)
+        except Exception as exc:
+            log.exception(f"[worker] Unhandled error processing job: {exc}")
+
+    if redis_client:
+        try:
+            redis_client.close()
+        except Exception:
+            pass
+    log.info("[worker] Worker loop stopped.")
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, _handle_signal)
+
+    try:
+        run_worker()
+    except KeyboardInterrupt:
+        log.info("[worker] KeyboardInterrupt received — shutting down.")
+
+    log.info("[worker] Shutdown complete.")
