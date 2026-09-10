@@ -13,6 +13,17 @@ services:
       - faultforge-postgres-data:/var/lib/postgresql/data
     restart: unless-stopped
 
+  redis:
+    image: redis:7-alpine
+    container_name: faultforge-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - faultforge-redis-data:/data
+    restart: unless-stopped
+
 volumes:
   faultforge-postgres-data:
+    external: true
+  faultforge-redis-data:
     external: true
