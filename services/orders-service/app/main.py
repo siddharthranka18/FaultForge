@@ -1,5 +1,6 @@
 
 from fastapi import FastAPI, HTTPException
+from prometheus_fastapi_instrumentator import Instrumentator
 from app.db.repository import (
     create_order,
     get_orders,
@@ -9,6 +10,8 @@ from app.db.repository import (
 from app.schemas import OrderCreate, OrderStatusUpdate
 
 app = FastAPI(title="FaultForge Orders Service")
+
+Instrumentator().instrument(app).expose(app)
 
 
 @app.get("/health")
