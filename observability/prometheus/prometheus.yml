@@ -10,3 +10,7 @@ scrape_configs:
   - job_name: "orders-service"
     static_configs:
       - targets: ["host.docker.internal:8001"]
+
+  - job_name: "payments-service"
+    static_configs:
+      - targets: ["host.docker.internal:8002"]

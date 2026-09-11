@@ -2,6 +2,7 @@ import string
 import random
 from typing import List, Optional
 from fastapi import FastAPI, HTTPException, Query
+from prometheus_fastapi_instrumentator import Instrumentator
 from app.schemas import PaymentCreate, PaymentResponse, PaymentStatus
 from app.db.database import get_connection
 from app.db.repository import (
@@ -14,6 +15,8 @@ from app.db.repository import (
 from app.clients.orders_client import get_order
 
 app = FastAPI(title="FaultForge Payments Service")
+
+Instrumentator().instrument(app).expose(app)
 
 def generate_transaction_reference() -> str:
     return "txn_" + "".join(random.choices(string.ascii_letters + string.digits, k=16))
