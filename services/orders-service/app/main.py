@@ -1,6 +1,7 @@
 
 from fastapi import FastAPI, HTTPException
 from prometheus_fastapi_instrumentator import Instrumentator
+from app.metrics import orders_created_total, orders_failed_total
 from app.db.repository import (
     create_order,
     get_orders,
@@ -24,12 +25,18 @@ def health_check():
 
 @app.post("/orders")
 def create_order_endpoint(order: OrderCreate):
-    created_order = create_order(
-        customer_id=order.customer_id,
-        product_id=order.product_id,
-        quantity=order.quantity,
-        total_amount=order.total_amount,
-    )
+    try:
+        created_order = create_order(
+            customer_id=order.customer_id,
+            product_id=order.product_id,
+            quantity=order.quantity,
+            total_amount=order.total_amount,
+        )
+    except Exception as exc:
+        orders_failed_total.inc()
+        raise HTTPException(status_code=500, detail=f"Order creation failed: {exc}")
+
+    orders_created_total.inc()
 
     return {
         "id": created_order[0],
