@@ -3,6 +3,13 @@ import random
 from typing import List, Optional
 from fastapi import FastAPI, HTTPException, Query
 from prometheus_fastapi_instrumentator import Instrumentator
+from app.metrics import (
+    payments_created_total,
+    payments_creation_failed_total,
+    payment_attempts_total,
+    payments_success_total,
+    payment_failures_total,
+)
 from app.schemas import PaymentCreate, PaymentResponse, PaymentStatus
 from app.db.database import get_connection
 from app.db.repository import (
@@ -64,16 +71,21 @@ def format_payment(payment_tuple: tuple) -> dict:
 def create_payment_endpoint(payment: PaymentCreate):
     # Verify order exists
     order = get_order(payment.order_id)
-    
+
     # Amount validation
     if float(order["total_amount"]) != payment.amount:
         raise HTTPException(
             status_code=400,
             detail=f"Amount mismatch. Order total is {order['total_amount']}, but payment is {payment.amount}."
         )
-    
-    # Create payment
-    created_tuple = create_payment(payment.order_id, payment.amount)
+
+    try:
+        created_tuple = create_payment(payment.order_id, payment.amount)
+    except Exception as exc:
+        payments_creation_failed_total.inc()
+        raise HTTPException(status_code=500, detail=f"Payment creation failed: {exc}")
+
+    payments_created_total.inc()
     return format_payment(created_tuple)
 
 @app.get("/payments", response_model=List[PaymentResponse])
@@ -100,31 +112,34 @@ def process_payment(payment_id: int, simulate_failure: Optional[bool] = Query(Fa
     payment_tuple = get_payment_by_id(payment_id)
     if not payment_tuple:
         raise HTTPException(status_code=404, detail="Payment not found")
-        
+
     payment = format_payment(payment_tuple)
     current_status = payment["status"]
 
     if current_status == PaymentStatus.SUCCESS:
         return payment
-        
+
     if current_status != PaymentStatus.PENDING and current_status != PaymentStatus.PROCESSING:
-        # e.g it's FAILED already
         return payment
 
     # Set to PROCESSING
-    updated_tuple = update_payment_status(payment_id, PaymentStatus.PROCESSING.value)
+    update_payment_status(payment_id, PaymentStatus.PROCESSING.value)
+
+    payment_attempts_total.inc()
 
     if simulate_failure:
         failure_tuple = update_payment_status(
-            payment_id, 
-            PaymentStatus.FAILED.value, 
+            payment_id,
+            PaymentStatus.FAILED.value,
             failure_reason="Simulated payment processor failure"
         )
+        payment_failures_total.inc()
         return format_payment(failure_tuple)
     else:
         success_tuple = update_payment_status(
-            payment_id, 
-            PaymentStatus.SUCCESS.value, 
+            payment_id,
+            PaymentStatus.SUCCESS.value,
             transaction_reference=generate_transaction_reference()
         )
+        payments_success_total.inc()
         return format_payment(success_tuple)
