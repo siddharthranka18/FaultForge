@@ -12,6 +12,13 @@ The FastAPI health/API server is a separate process:
 Graceful shutdown is handled via SIGTERM and KeyboardInterrupt.
 """
 
+# ── Multiprocess metrics setup — MUST come before any prometheus_client import ──
+import os
+_mp_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".prometheus_multiproc")
+os.environ.setdefault("PROMETHEUS_MULTIPROC_DIR", _mp_dir)
+os.makedirs(os.environ["PROMETHEUS_MULTIPROC_DIR"], exist_ok=True)
+# ─────────────────────────────────────────────────────────────────────────────
+
 import logging
 import signal
 import time
@@ -20,6 +27,11 @@ from typing import Optional
 from pydantic import ValidationError
 
 from app import config
+from app.metrics import (
+    notifications_processed_total,
+    notifications_failed_total,
+    notification_retries_total,
+)
 from app.db.repository import (
     create_notification,
     get_notification_by_event_id,
@@ -121,6 +133,7 @@ def process_job(raw_job: dict) -> None:
     try:
         send_notification(job)
         update_notification_status(job.event_id, NotificationStatus.SENT)
+        notifications_processed_total.inc()
         log.info(f"[worker] SUCCESS — event_id={job.event_id} marked SENT")
 
     except Exception as exc:
@@ -141,12 +154,14 @@ def process_job(raw_job: dict) -> None:
                 NotificationStatus.FAILED,
                 failure_reason=failure_reason,
             )
+            notifications_failed_total.inc()
             log.error(
                 f"[worker] FAILED (max retries reached) — "
                 f"event_id={job.event_id} retry_count={new_retry_count}"
             )
         else:
             # Re-queue with incremented retry_count embedded in payload
+            notification_retries_total.inc()
             log.info(
                 f"[worker] Re-queuing event_id={job.event_id} "
                 f"retry_count={new_retry_count}"

@@ -8,6 +8,7 @@ created in worker.py.
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 
+from app.metrics import notifications_queued_total, notifications_queue_failed_total
 from app.schemas import NotificationJob
 from app.db.database import get_connection
 from app.queue.redis_client import connect_redis, enqueue_notification
@@ -73,9 +74,13 @@ def submit_notification(job: NotificationJob):
 
     try:
         enqueue_notification(client, job.model_dump())
+    except Exception as exc:
+        notifications_queue_failed_total.inc()
+        raise HTTPException(status_code=500, detail=f"Enqueue failed: {exc}")
     finally:
         client.close()
 
+    notifications_queued_total.inc()
     return JSONResponse(
         status_code=202,
         content={"status": "queued", "event_id": job.event_id},
