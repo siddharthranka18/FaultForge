@@ -47,6 +47,24 @@ logging.basicConfig(
 )
 log = logging.getLogger("notification-worker")
 
+# ── Fault injection flag is read dynamically per-job from .env ───────────────
+# This allows flipping SIMULATE_NOTIFICATION_FAILURE in .env without restarting the worker,
+# while also respecting worker restart if modified in process environment.
+def _notification_failure_enabled() -> bool:
+    from dotenv import dotenv_values
+    import pathlib
+    env_path = pathlib.Path(__file__).parent.parent / ".env"
+    env_vals = dotenv_values(env_path) if env_path.exists() else {}
+    val = env_vals.get("SIMULATE_NOTIFICATION_FAILURE")
+    if val is None:
+        val = os.getenv("SIMULATE_NOTIFICATION_FAILURE")
+    if val is None:
+        val = env_vals.get("SIMULATE_PROVIDER_FAILURE")
+    if val is None:
+        val = os.getenv("SIMULATE_PROVIDER_FAILURE", "false")
+    return str(val).strip().lower() == "true"
+# ─────────────────────────────────────────────────────────────────────────────
+
 # ---------------------------------------------------------------------------
 # Simulated notification provider
 # ---------------------------------------------------------------------------
@@ -54,13 +72,16 @@ log = logging.getLogger("notification-worker")
 def send_notification(job: NotificationJob) -> None:
     """Simulate sending a notification.
 
-    Raises RuntimeError when SIMULATE_PROVIDER_FAILURE is true so the
-    worker's retry logic is exercised deterministically.
+    Raises RuntimeError when SIMULATE_NOTIFICATION_FAILURE is true for controlled
+    FaultForge failure injection testing.
     """
-    if config.SIMULATE_PROVIDER_FAILURE:
+    # ── FaultForge fault injection ───────────────────────────────────────────
+    if _notification_failure_enabled():
         raise RuntimeError(
-            f"[SIMULATED FAILURE] Provider rejected notification for event {job.event_id}"
+            f"[FAULT INJECTION] Notification delivery failed — SIMULATE_NOTIFICATION_FAILURE=true for event {job.event_id}"
         )
+    # ─────────────────────────────────────────────────────────────────────────
+
     # Real integration would go here (SendGrid, Twilio, SNS, etc.)
     log.info(
         f"[provider] Notification sent — event_id={job.event_id} "
@@ -199,7 +220,7 @@ def run_worker() -> None:
         f"[worker] Starting — worker_id={config.WORKER_ID} "
         f"queue={config.REDIS_QUEUE} poll_timeout={config.POLL_TIMEOUT}s "
         f"max_retries={config.MAX_RETRIES} "
-        f"simulate_failure={config.SIMULATE_PROVIDER_FAILURE} "
+        f"simulate_failure={_notification_failure_enabled()} "
         f"processing_delay={config.PROCESSING_DELAY_SECONDS}s"
     )
 

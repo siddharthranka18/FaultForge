@@ -285,3 +285,26 @@ class TestWorkerProcessing:
         # Should mark FAILED
         update_calls = [str(c) for c in mock_update.call_args_list]
         assert any("FAILED" in c for c in update_calls)
+
+
+class TestControlledFailureInjection:
+    def test_send_notification_success_when_flag_false(self):
+        """When SIMULATE_NOTIFICATION_FAILURE is false, send_notification succeeds."""
+        from app.worker import send_notification
+        from app.schemas import NotificationJob
+
+        job = NotificationJob(**VALID_JOB)
+        with patch("app.worker._notification_failure_enabled", return_value=False):
+            # Should not raise
+            send_notification(job)
+
+    def test_send_notification_fails_when_flag_true(self):
+        """When SIMULATE_NOTIFICATION_FAILURE is true, send_notification raises RuntimeError."""
+        from app.worker import send_notification
+        from app.schemas import NotificationJob
+
+        job = NotificationJob(**VALID_JOB)
+        with patch("app.worker._notification_failure_enabled", return_value=True):
+            with pytest.raises(RuntimeError) as excinfo:
+                send_notification(job)
+            assert "[FAULT INJECTION]" in str(excinfo.value)

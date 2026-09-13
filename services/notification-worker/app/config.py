@@ -14,5 +14,9 @@ WORKER_ID: str = os.getenv("WORKER_ID", "notification-worker-1")
 POLL_TIMEOUT: int = int(os.getenv("POLL_TIMEOUT", "5"))
 MAX_RETRIES: int = int(os.getenv("MAX_RETRIES", "3"))
 
-SIMULATE_PROVIDER_FAILURE: bool = os.getenv("SIMULATE_PROVIDER_FAILURE", "false").lower() == "true"
+SIMULATE_NOTIFICATION_FAILURE: bool = os.getenv(
+    "SIMULATE_NOTIFICATION_FAILURE",
+    os.getenv("SIMULATE_PROVIDER_FAILURE", "false")
+).lower() == "true"
+SIMULATE_PROVIDER_FAILURE: bool = SIMULATE_NOTIFICATION_FAILURE
 PROCESSING_DELAY_SECONDS: float = float(os.getenv("PROCESSING_DELAY_SECONDS", "0"))
