@@ -1,7 +1,10 @@
+import os
 import string
 import random
 from typing import List, Optional
-from fastapi import FastAPI, HTTPException, Query
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Query, Response
+from prometheus_client import CollectorRegistry, generate_latest, CONTENT_TYPE_LATEST
 from prometheus_fastapi_instrumentator import Instrumentator
 from app.metrics import (
     payments_created_total,
@@ -20,6 +23,17 @@ from app.db.repository import (
     update_payment_status,
 )
 from app.clients.orders_client import get_order
+
+load_dotenv()
+
+# ── Fault injection flag is read dynamically per-request from .env ────────────
+# This allows flipping SIMULATE_PAYMENT_FAILURE in .env without restarting uvicorn.
+def _payment_failure_enabled() -> bool:
+    from dotenv import dotenv_values
+    import pathlib
+    env_path = pathlib.Path(__file__).parent.parent / ".env"
+    return dotenv_values(env_path).get("SIMULATE_PAYMENT_FAILURE", "false").lower() == "true"
+# ─────────────────────────────────────────────────────────────────────────────
 
 app = FastAPI(title="FaultForge Payments Service")
 
@@ -126,6 +140,20 @@ def process_payment(payment_id: int, simulate_failure: Optional[bool] = Query(Fa
     update_payment_status(payment_id, PaymentStatus.PROCESSING.value)
 
     payment_attempts_total.inc()
+
+    # ── FaultForge fault injection ───────────────────────────────────────────
+    if _payment_failure_enabled():
+        update_payment_status(
+            payment_id,
+            PaymentStatus.FAILED.value,
+            failure_reason="[FAULT INJECTION] Simulated payment processor outage",
+        )
+        payment_failures_total.inc()
+        raise HTTPException(
+            status_code=500,
+            detail="[FAULT INJECTION] Payment processor unavailable — SIMULATE_PAYMENT_FAILURE=true",
+        )
+    # ─────────────────────────────────────────────────────────────────────────
 
     if simulate_failure:
         failure_tuple = update_payment_status(
