@@ -15,6 +15,16 @@ app = FastAPI(title="FaultForge Orders Service")
 Instrumentator().instrument(app).expose(app)
 
 
+# ── Fault injection flag is read dynamically per-request from .env ────────────
+# This allows flipping SIMULATE_ORDER_FAILURE in .env without restarting uvicorn.
+def _order_failure_enabled() -> bool:
+    from dotenv import dotenv_values
+    import pathlib
+    env_path = pathlib.Path(__file__).parent.parent / ".env"
+    return dotenv_values(env_path).get("SIMULATE_ORDER_FAILURE", "false").lower() == "true"
+# ─────────────────────────────────────────────────────────────────────────────
+
+
 @app.get("/health")
 def health_check():
     return {
@@ -25,6 +35,13 @@ def health_check():
 
 @app.post("/orders")
 def create_order_endpoint(order: OrderCreate):
+    if _order_failure_enabled():
+        orders_failed_total.inc()
+        raise HTTPException(
+            status_code=500,
+            detail="[FAULT INJECTION] Order creation failed — SIMULATE_ORDER_FAILURE=true",
+        )
+
     try:
         created_order = create_order(
             customer_id=order.customer_id,
