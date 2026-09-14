@@ -1,0 +1,42 @@
+groups:
+  - name: faultforge_fault_alerts
+    rules:
+      - alert: HighOrderFailureRate
+        expr: rate(orders_failed_total[1m]) > 0.05
+        for: 15s
+        labels:
+          severity: critical
+          service: orders-service
+        annotations:
+          summary: "High order failure rate detected"
+          description: "Order failure rate is {{ $value | printf \"%.2f\" }} failures/s (threshold > 0.05/s)."
+
+      - alert: HighPaymentFailureRate
+        expr: rate(payment_failures_total[1m]) > 0.05
+        for: 15s
+        labels:
+          severity: critical
+          service: payments-service
+        annotations:
+          summary: "High payment failure rate detected"
+          description: "Payment failure rate is {{ $value | printf \"%.2f\" }} failures/s (threshold > 0.05/s)."
+
+      - alert: HighNotificationFailureRate
+        expr: rate(notifications_failed_total[1m]) > 0.05
+        for: 15s
+        labels:
+          severity: critical
+          service: notification-service
+        annotations:
+          summary: "High notification failure rate detected"
+          description: "Notification failure rate is {{ $value | printf \"%.2f\" }} failures/s (threshold > 0.05/s)."
+
+      - alert: ExcessiveNotificationRetries
+        expr: rate(notification_retries_total[1m]) > 0.10
+        for: 15s
+        labels:
+          severity: warning
+          service: notification-service
+        annotations:
+          summary: "Excessive notification retries detected"
+          description: "Notification retry rate is {{ $value | printf \"%.2f\" }} retries/s (threshold > 0.10/s), indicating downstream provider or worker degradation."
