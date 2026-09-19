@@ -1,4 +1,5 @@
 import os
+# pyrefly: ignore [missing-import]
 import psycopg
 from dotenv import load_dotenv
 
