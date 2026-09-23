@@ -150,3 +150,95 @@ def test_single_alert_object_payload_supported():
     assert len(data["incidents"]) == 1
     assert data["incidents"][0]["action"] == "CREATED"
     assert data["incidents"][0]["service"] == unique_service
+
+
+def test_alert_correlation_three_identical_alerts():
+    """
+    Correlation test:
+    - 1st alert → CREATED, occurrences=1
+    - 2nd alert → CORRELATED, occurrences=2
+    - 3rd alert → CORRELATED, occurrences=3
+    - DB has exactly 1 incident row and 3 incident_alerts rows.
+    """
+    unique_service = f"test-corr-{uuid.uuid4().hex[:6]}"
+    alert_payload = {
+        "alerts": [
+            {
+                "status": "firing",
+                "labels": {
+                    "alertname": "HighPaymentFailureRate",
+                    "service": unique_service,
+                    "severity": "critical",
+                    "instance": "host.docker.internal:8002",
+                },
+                "annotations": {
+                    "summary": "High payment failure rate detected",
+                    "description": "Payment failure rate is 0.27 failures/s",
+                },
+                "startsAt": "2026-09-14T15:07:03.996Z",
+                "value": "0.27",
+            }
+        ]
+    }
+
+    # --- 1st alert: should CREATE a new incident ---
+    resp1 = client.post("/api/v1/alerts", json=alert_payload)
+    assert resp1.status_code == 201
+    data1 = resp1.json()
+    assert data1["status"] == "success"
+    assert data1["processed_count"] == 1
+    assert len(data1["incidents"]) == 1
+    inc1 = data1["incidents"][0]
+    assert inc1["action"] == "CREATED"
+    assert inc1["status"] == "OPEN"
+    assert inc1["service"] == unique_service
+    assert inc1["alert_name"] == "HighPaymentFailureRate"
+    assert inc1["severity"] == "critical"
+    assert inc1["occurrences"] == 1
+    incident_id = inc1["incident_id"]
+
+    # --- 2nd alert: should CORRELATE to existing incident ---
+    resp2 = client.post("/api/v1/alerts", json=alert_payload)
+    assert resp2.status_code == 200
+    data2 = resp2.json()
+    assert data2["status"] == "success"
+    assert data2["processed_count"] == 1
+    assert len(data2["incidents"]) == 1
+    inc2 = data2["incidents"][0]
+    assert inc2["action"] == "CORRELATED"
+    assert inc2["incident_id"] == incident_id
+    assert inc2["status"] == "OPEN"
+    assert inc2["occurrences"] == 2
+
+    # --- 3rd alert: should CORRELATE again ---
+    resp3 = client.post("/api/v1/alerts", json=alert_payload)
+    assert resp3.status_code == 200
+    data3 = resp3.json()
+    assert data3["status"] == "success"
+    assert data3["processed_count"] == 1
+    assert len(data3["incidents"]) == 1
+    inc3 = data3["incidents"][0]
+    assert inc3["action"] == "CORRELATED"
+    assert inc3["incident_id"] == incident_id
+    assert inc3["status"] == "OPEN"
+    assert inc3["occurrences"] == 3
+
+    # --- Database verification: exactly 1 incident ---
+    persisted_incident = get_incident_by_id(incident_id)
+    assert persisted_incident is not None
+    assert persisted_incident["incident_id"] == incident_id
+    assert persisted_incident["service"] == unique_service
+    assert persisted_incident["alert_name"] == "HighPaymentFailureRate"
+    assert persisted_incident["status"] == "OPEN"
+    assert persisted_incident["occurrences"] == 3
+
+    # --- Database verification: exactly 3 incident_alerts ---
+    persisted_alerts = get_alerts_by_incident_id(incident_id)
+    assert len(persisted_alerts) == 3
+    for alert_record in persisted_alerts:
+        assert alert_record["incident_id"] == incident_id
+        assert alert_record["alert_name"] == "HighPaymentFailureRate"
+        assert alert_record["service"] == unique_service
+        assert alert_record["status"] == "firing"
+        assert alert_record["value"] == "0.27"
+

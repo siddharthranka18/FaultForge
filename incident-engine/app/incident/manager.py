@@ -6,6 +6,7 @@ from app.db.repository import (
     get_active_incident_by_service_alert,
     create_incident,
     create_incident_alert,
+    correlate_incident,
 )
 
 def generate_incident_id(service: str) -> str:
@@ -19,18 +20,33 @@ def handle_firing_alert(signal: AlertSignal) -> Dict[str, Any]:
     """
     Handle a firing alert signal.
     Checks for an existing OPEN incident matching (service, alert_name).
+    If one exists: correlates the alert (increments occurrences, records alert).
     If none exists: creates a new incident and logs to incident_alerts.
     """
     existing = get_active_incident_by_service_alert(signal.service, signal.alert_name)
     if existing:
+        # Correlate: increment occurrences and update timestamps
+        updated = correlate_incident(existing["incident_id"])
+
+        # Record the new alert occurrence in incident_alerts
+        create_incident_alert(
+            incident_id=existing["incident_id"],
+            alert_name=signal.alert_name,
+            service=signal.service,
+            severity=signal.severity,
+            status=signal.status,
+            value=signal.value,
+            raw_payload=signal.raw_payload,
+        )
+
         return {
-            "action": "EXISTS",
-            "incident_id": existing["incident_id"],
-            "status": existing["status"],
-            "service": existing["service"],
-            "alert_name": existing["alert_name"],
-            "severity": existing["severity"],
-            "occurrences": existing["occurrences"],
+            "action": "CORRELATED",
+            "incident_id": updated["incident_id"],
+            "status": updated["status"],
+            "service": updated["service"],
+            "alert_name": updated["alert_name"],
+            "severity": updated["severity"],
+            "occurrences": updated["occurrences"],
         }
 
     # Generate unique ID
@@ -76,3 +92,4 @@ def handle_firing_alert(signal: AlertSignal) -> Dict[str, Any]:
         "severity": new_incident["severity"],
         "occurrences": new_incident["occurrences"],
     }
+

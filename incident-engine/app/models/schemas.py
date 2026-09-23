@@ -34,7 +34,7 @@ class AlertmanagerWebhookPayload(BaseModel):
 AlertsRequest = Union[AlertmanagerWebhookPayload, AlertItem]
 
 class IncidentActionDetail(BaseModel):
-    action: str  # "CREATED" or "EXISTS"
+    action: str  # "CREATED", "CORRELATED", or "EXISTS"
     incident_id: str
     status: str
     service: str

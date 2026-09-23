@@ -108,6 +108,35 @@ def create_incident_alert(
                 "received_at": row[7],
             }
 
+def correlate_incident(incident_id: str) -> Dict[str, Any]:
+    """Increment occurrences and update last_seen_at/updated_at for an existing OPEN incident."""
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                UPDATE incidents
+                SET occurrences = occurrences + 1,
+                    last_seen_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE incident_id = %s AND status = 'OPEN'
+                RETURNING id, incident_id, service, alert_name, severity, status,
+                          title, description, evidence, occurrences, detected_at, last_seen_at;
+            """, (incident_id,))
+            row = cur.fetchone()
+            return {
+                "id": row[0],
+                "incident_id": row[1],
+                "service": row[2],
+                "alert_name": row[3],
+                "severity": row[4],
+                "status": row[5],
+                "title": row[6],
+                "description": row[7],
+                "evidence": row[8],
+                "occurrences": row[9],
+                "detected_at": row[10],
+                "last_seen_at": row[11],
+            }
+
 def get_incident_by_id(incident_id: str) -> Optional[Dict[str, Any]]:
     """Retrieve an incident by its unique incident_id."""
     with get_connection() as conn:
