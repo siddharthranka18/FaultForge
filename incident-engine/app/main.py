@@ -7,9 +7,10 @@ from app.models.schemas import (
     AlertItem,
     AlertsResponse,
     IncidentActionDetail,
+    ResolveIncidentResponse,
 )
 from app.detection.detector import normalize_alert
-from app.incident.manager import handle_firing_alert
+from app.incident.manager import handle_firing_alert, resolve_incident_by_id
 
 app = FastAPI(title="FaultForge Incident Engine", version="1.0.0")
 
@@ -65,3 +66,26 @@ def receive_alerts(payload: AlertsRequest, response: Response):
         processed_count=len(alert_items),
         incidents=results
     )
+
+@app.post(
+    "/api/v1/incidents/{incident_id}/resolve",
+    response_model=ResolveIncidentResponse,
+    status_code=status.HTTP_200_OK,
+)
+def resolve_incident_endpoint(incident_id: str):
+    """
+    Resolve an incident by its unique ID:
+    - Changes status from OPEN -> RESOLVED
+    - Populates resolved_at timestamp and updates updated_at
+    - Preserves occurrences and incident_id
+    - Returns 404 if the incident_id does not exist
+    - Safely handles already-resolved incidents without modifying resolved_at
+    """
+    result = resolve_incident_by_id(incident_id)
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident '{incident_id}' not found",
+        )
+
+    return ResolveIncidentResponse(**result)

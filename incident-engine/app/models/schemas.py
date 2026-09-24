@@ -46,3 +46,35 @@ class AlertsResponse(BaseModel):
     status: str
     processed_count: int
     incidents: List[IncidentActionDetail]
+
+class IncidentDetail(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    incident_id: str
+    service: str
+    alert_name: str
+    severity: str
+    status: str
+    occurrences: int
+    title: Optional[str] = None
+    description: Optional[str] = None
+    evidence: Optional[Any] = None
+    detected_at: Optional[Any] = None
+    last_seen_at: Optional[Any] = None
+    resolved_at: Optional[Any] = None
+    created_at: Optional[Any] = None
+    updated_at: Optional[Any] = None
+
+class ResolveIncidentResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    status: str
+    action: str
+    message: str
+    incident_id: str
+    service: str
+    alert_name: str
+    severity: str
+    occurrences: int
+    resolved_at: Optional[Any] = None
+    incident: Optional[IncidentDetail] = None

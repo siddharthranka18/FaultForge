@@ -137,13 +137,56 @@ def correlate_incident(incident_id: str) -> Dict[str, Any]:
                 "last_seen_at": row[11],
             }
 
+def resolve_incident(incident_id: str) -> Optional[Dict[str, Any]]:
+    """
+    Resolve an active OPEN incident:
+    - Change status from OPEN to RESOLVED
+    - Set resolved_at to CURRENT_TIMESTAMP
+    - Update updated_at to CURRENT_TIMESTAMP
+    - Keep occurrences and incident_id unchanged
+    - Returns updated incident or None if incident not found or not in OPEN status
+    """
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                UPDATE incidents
+                SET status = 'RESOLVED',
+                    resolved_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE incident_id = %s AND status = 'OPEN'
+                RETURNING id, incident_id, service, alert_name, severity, status, 
+                          title, description, evidence, occurrences, detected_at, last_seen_at, resolved_at,
+                          created_at, updated_at;
+            """, (incident_id,))
+            row = cur.fetchone()
+            if not row:
+                return None
+            return {
+                "id": row[0],
+                "incident_id": row[1],
+                "service": row[2],
+                "alert_name": row[3],
+                "severity": row[4],
+                "status": row[5],
+                "title": row[6],
+                "description": row[7],
+                "evidence": row[8],
+                "occurrences": row[9],
+                "detected_at": row[10],
+                "last_seen_at": row[11],
+                "resolved_at": row[12],
+                "created_at": row[13],
+                "updated_at": row[14],
+            }
+
 def get_incident_by_id(incident_id: str) -> Optional[Dict[str, Any]]:
     """Retrieve an incident by its unique incident_id."""
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute("""
                 SELECT id, incident_id, service, alert_name, severity, status, 
-                       title, description, evidence, occurrences, detected_at, last_seen_at, resolved_at
+                       title, description, evidence, occurrences, detected_at, last_seen_at, resolved_at,
+                       created_at, updated_at
                 FROM incidents
                 WHERE incident_id = %s;
             """, (incident_id,))
@@ -164,6 +207,8 @@ def get_incident_by_id(incident_id: str) -> Optional[Dict[str, Any]]:
                 "detected_at": row[10],
                 "last_seen_at": row[11],
                 "resolved_at": row[12],
+                "created_at": row[13],
+                "updated_at": row[14],
             }
 
 def get_alerts_by_incident_id(incident_id: str) -> List[Dict[str, Any]]:

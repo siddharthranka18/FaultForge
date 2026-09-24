@@ -1,12 +1,14 @@
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from app.models.incident import AlertSignal
 from app.db.repository import (
     get_active_incident_by_service_alert,
     create_incident,
     create_incident_alert,
     correlate_incident,
+    get_incident_by_id,
+    resolve_incident,
 )
 
 def generate_incident_id(service: str) -> str:
@@ -91,5 +93,61 @@ def handle_firing_alert(signal: AlertSignal) -> Dict[str, Any]:
         "alert_name": new_incident["alert_name"],
         "severity": new_incident["severity"],
         "occurrences": new_incident["occurrences"],
+    }
+
+def resolve_incident_by_id(incident_id: str) -> Optional[Dict[str, Any]]:
+    """
+    Resolve an incident by its unique ID.
+    - If incident doesn't exist: returns None.
+    - If incident is OPEN: updates status to RESOLVED, sets resolved_at and updated_at, keeps occurrences unchanged.
+    - If already RESOLVED: does not modify, does not reset resolved_at, returns existing incident with action='ALREADY_RESOLVED'.
+    """
+    # Attempt to resolve if currently OPEN
+    resolved = resolve_incident(incident_id)
+    if resolved:
+        return {
+            "action": "RESOLVED",
+            "status": resolved["status"],
+            "message": f"Incident {incident_id} successfully resolved.",
+            "incident_id": resolved["incident_id"],
+            "service": resolved["service"],
+            "alert_name": resolved["alert_name"],
+            "severity": resolved["severity"],
+            "occurrences": resolved["occurrences"],
+            "resolved_at": resolved["resolved_at"],
+            "incident": resolved,
+        }
+
+    # If no OPEN incident was resolved, check if it exists
+    existing = get_incident_by_id(incident_id)
+    if not existing:
+        return None
+
+    if existing["status"] == "RESOLVED":
+        return {
+            "action": "ALREADY_RESOLVED",
+            "status": existing["status"],
+            "message": f"Incident {incident_id} is already resolved.",
+            "incident_id": existing["incident_id"],
+            "service": existing["service"],
+            "alert_name": existing["alert_name"],
+            "severity": existing["severity"],
+            "occurrences": existing["occurrences"],
+            "resolved_at": existing["resolved_at"],
+            "incident": existing,
+        }
+
+    # Handle any other status safely without modifying
+    return {
+        "action": "NO_OP",
+        "status": existing["status"],
+        "message": f"Incident {incident_id} has status {existing['status']} and cannot be resolved.",
+        "incident_id": existing["incident_id"],
+        "service": existing["service"],
+        "alert_name": existing["alert_name"],
+        "severity": existing["severity"],
+        "occurrences": existing["occurrences"],
+        "resolved_at": existing["resolved_at"],
+        "incident": existing,
     }
 
