@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from typing import List, Union
 from fastapi import FastAPI, HTTPException, Response, status
 from app.db.database import get_connection
@@ -8,11 +9,20 @@ from app.models.schemas import (
     AlertsResponse,
     IncidentActionDetail,
     ResolveIncidentResponse,
+    PollerStatusResponse,
 )
 from app.detection.detector import normalize_alert
+from app.detection.poller import poller
 from app.incident.manager import handle_firing_alert, resolve_incident_by_id
 
-app = FastAPI(title="FaultForge Incident Engine", version="1.0.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if poller.enabled:
+        poller.start()
+    yield
+    await poller.stop()
+
+app = FastAPI(title="FaultForge Incident Engine", version="1.0.0", lifespan=lifespan)
 
 @app.get("/health")
 def health_check():
@@ -89,3 +99,12 @@ def resolve_incident_endpoint(incident_id: str):
         )
 
     return ResolveIncidentResponse(**result)
+
+@app.get(
+    "/api/v1/poller/status",
+    response_model=PollerStatusResponse,
+    status_code=status.HTTP_200_OK,
+)
+def get_poller_status():
+    """Report whether polling is enabled, running, last poll times, and alert metrics."""
+    return poller.get_status()

@@ -78,3 +78,18 @@ class ResolveIncidentResponse(BaseModel):
     occurrences: int
     resolved_at: Optional[Any] = None
     incident: Optional[IncidentDetail] = None
+
+class PollerStatusResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    enabled: bool
+    running: bool
+    poll_interval_seconds: int
+    prometheus_url: str
+    last_poll_time: Optional[Any] = None
+    last_success_time: Optional[Any] = None
+    last_error: Optional[str] = None
+    alerts_fetched_last_cycle: int
+    alerts_ingested_last_cycle: int
+    total_polls: int
+    total_alerts_ingested: int

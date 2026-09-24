@@ -1,5 +1,5 @@
 import json
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Set
 from app.db.database import get_connection
 
 def get_active_incident_by_service_alert(service: str, alert_name: str) -> Optional[Dict[str, Any]]:
@@ -235,3 +235,29 @@ def get_alerts_by_incident_id(incident_id: str) -> List[Dict[str, Any]]:
                 }
                 for r in rows
             ]
+
+def is_alert_episode_ingested(episode_id: str) -> bool:
+    """Check if an alert episode has already been ingested into incident_alerts."""
+    if not episode_id:
+        return False
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT 1
+                FROM incident_alerts
+                WHERE raw_payload->>'episode_id' = %s
+                LIMIT 1;
+            """, (episode_id,))
+            return cur.fetchone() is not None
+
+def get_all_ingested_episode_ids() -> Set[str]:
+    """Retrieve all previously ingested alert episode IDs across restarts."""
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT DISTINCT raw_payload->>'episode_id'
+                FROM incident_alerts
+                WHERE raw_payload->>'episode_id' IS NOT NULL;
+            """)
+            rows = cur.fetchall()
+            return {r[0] for r in rows if r[0]}
