@@ -1,6 +1,8 @@
 import json
-from typing import Optional, Dict, Any, List, Set
+from datetime import datetime, timezone
+from typing import Optional, Dict, Any, List, Set, Union
 from app.db.database import get_connection
+from app.models.evidence import generate_evidence_id
 
 def get_active_incident_by_service_alert(service: str, alert_name: str) -> Optional[Dict[str, Any]]:
     """Search faultforge_incidents for an active OPEN incident matching (service, alert_name)."""
@@ -261,3 +263,108 @@ def get_all_ingested_episode_ids() -> Set[str]:
             """)
             rows = cur.fetchall()
             return {r[0] for r in rows if r[0]}
+
+def create_incident_evidence(
+    incident_id: str,
+    evidence_type: str,
+    source: str,
+    name: str,
+    value: Any,
+    evidence_id: Optional[str] = None,
+    timestamp: Optional[datetime] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    description: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Store a structured telemetry evidence record linked to an incident in incident_evidence."""
+    if not evidence_id:
+        evidence_id = generate_evidence_id(evidence_type)
+    if timestamp is None:
+        timestamp = datetime.now(timezone.utc)
+
+    val_json = json.dumps(value)
+    meta_json = json.dumps(metadata if metadata is not None else {})
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                INSERT INTO incident_evidence (
+                    evidence_id, incident_id, evidence_type, source, name,
+                    value, timestamp, metadata, description
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id, evidence_id, incident_id, evidence_type, source, name,
+                          value, timestamp, metadata, description, created_at;
+            """, (
+                evidence_id, incident_id, str(evidence_type), source, name,
+                val_json, timestamp, meta_json, description
+            ))
+            row = cur.fetchone()
+            return {
+                "id": row[0],
+                "evidence_id": row[1],
+                "incident_id": row[2],
+                "evidence_type": row[3],
+                "source": row[4],
+                "name": row[5],
+                "value": row[6],
+                "timestamp": row[7],
+                "metadata": row[8],
+                "description": row[9],
+                "created_at": row[10],
+            }
+
+def get_evidence_by_incident_id(incident_id: str) -> List[Dict[str, Any]]:
+    """Retrieve all evidence records linked to a specific incident."""
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT id, evidence_id, incident_id, evidence_type, source, name,
+                       value, timestamp, metadata, description, created_at
+                FROM incident_evidence
+                WHERE incident_id = %s
+                ORDER BY timestamp ASC, id ASC;
+            """, (incident_id,))
+            rows = cur.fetchall()
+            return [
+                {
+                    "id": r[0],
+                    "evidence_id": r[1],
+                    "incident_id": r[2],
+                    "evidence_type": r[3],
+                    "source": r[4],
+                    "name": r[5],
+                    "value": r[6],
+                    "timestamp": r[7],
+                    "metadata": r[8],
+                    "description": r[9],
+                    "created_at": r[10],
+                }
+                for r in rows
+            ]
+
+def get_evidence_by_id(evidence_id: str) -> Optional[Dict[str, Any]]:
+    """Retrieve a single evidence record by its unique evidence_id."""
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT id, evidence_id, incident_id, evidence_type, source, name,
+                       value, timestamp, metadata, description, created_at
+                FROM incident_evidence
+                WHERE evidence_id = %s;
+            """, (evidence_id,))
+            row = cur.fetchone()
+            if not row:
+                return None
+            return {
+                "id": row[0],
+                "evidence_id": row[1],
+                "incident_id": row[2],
+                "evidence_type": row[3],
+                "source": row[4],
+                "name": row[5],
+                "value": row[6],
+                "timestamp": row[7],
+                "metadata": row[8],
+                "description": row[9],
+                "created_at": row[10],
+            }

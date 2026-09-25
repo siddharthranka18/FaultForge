@@ -76,12 +76,34 @@ def init_db():
                 );
             """)
 
+            # 3. Telemetry Evidence Table
             cur.execute("""
-                CREATE INDEX IF NOT EXISTS idx_incident_alerts_incident_id 
-                ON incident_alerts (incident_id);
+                CREATE TABLE IF NOT EXISTS incident_evidence (
+                    id SERIAL PRIMARY KEY,
+                    evidence_id VARCHAR(64) UNIQUE NOT NULL,
+                    incident_id VARCHAR(64) NOT NULL REFERENCES incidents(incident_id) ON DELETE CASCADE,
+                    evidence_type VARCHAR(32) NOT NULL,
+                    source VARCHAR(64) NOT NULL,
+                    name VARCHAR(128) NOT NULL,
+                    value JSONB NOT NULL,
+                    timestamp TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    description TEXT,
+                    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
             """)
 
-    print("Tables 'incidents' and 'incident_alerts' initialized successfully.")
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_incident_evidence_incident_id 
+                ON incident_evidence (incident_id);
+            """)
+
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_incident_evidence_type
+                ON incident_evidence (evidence_type);
+            """)
+
+    print("Tables 'incidents', 'incident_alerts', and 'incident_evidence' initialized successfully.")
 
 if __name__ == "__main__":
     init_db()
