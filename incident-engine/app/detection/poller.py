@@ -10,9 +10,13 @@ from app.config import (
     ENABLE_PROMETHEUS_POLLING,
     PROMETHEUS_REQUEST_TIMEOUT_SECONDS,
 )
-from app.db.repository import is_alert_episode_ingested, get_all_ingested_episode_ids
+from app.db.repository import (
+    is_alert_episode_ingested,
+    get_all_ingested_episode_ids,
+    get_active_incident_by_service_alert,
+)
 from app.detection.detector import normalize_prometheus_alert
-from app.incident.manager import handle_firing_alert
+from app.incident.manager import handle_firing_alert, resolve_incident_by_id
 
 logger = logging.getLogger("faultforge.incident_engine.poller")
 
@@ -45,10 +49,24 @@ class PrometheusAlertPoller:
 
         self.alerts_fetched_last_cycle: int = 0
         self.alerts_ingested_last_cycle: int = 0
+        self.alerts_resolved_last_cycle: int = 0
         self.total_polls: int = 0
         self.total_alerts_ingested: int = 0
+        self.total_alerts_resolved: int = 0
 
         self._seen_episodes: Set[str] = set()
+        self._tracked_firing_alerts: Dict[str, Dict[str, Any]] = {}
+
+    @staticmethod
+    def compute_alert_identity(labels: Dict[str, Any]) -> str:
+        """
+        Compute a stable alert identity based on relevant labels (alertname, service, instance).
+        Preserves the service + alert_name relationship and excludes dynamic fields like timestamps.
+        """
+        alert_name = labels.get("alertname") or labels.get("alert_name") or ""
+        service = labels.get("service") or ""
+        instance = labels.get("instance") or ""
+        return f"alertname={alert_name}|service={service}|instance={instance}"
 
     @staticmethod
     def compute_episode_id(alert: Dict[str, Any]) -> str:
@@ -124,9 +142,11 @@ class PrometheusAlertPoller:
         """
         Execute a single polling cycle:
         1. Fetch active alerts from Prometheus.
-        2. Filter only alerts with state='firing'.
-        3. Deduplicate alert episodes using fingerprint/activeAt against seen set and DB.
-        4. Ingest new firing alerts into the Incident Engine.
+        2. Identify currently firing alerts and their stable alert identities.
+        3. Ingest new firing alerts or correlate existing episodes into the Incident Engine.
+        4. Track active firing alerts across cycles.
+        5. Synchronize resolution: detect previously tracked firing alerts that are no longer active/firing.
+        6. Automatically resolve corresponding OPEN incidents using existing resolution logic.
         """
         async with self._lock:
             self.total_polls += 1
@@ -134,6 +154,7 @@ class PrometheusAlertPoller:
             self.last_poll_time = now
             self.alerts_fetched_last_cycle = 0
             self.alerts_ingested_last_cycle = 0
+            self.alerts_resolved_last_cycle = 0
 
             try:
                 alerts = await self._fetch_alerts()
@@ -141,38 +162,112 @@ class PrometheusAlertPoller:
                 self.last_success_time = datetime.now(timezone.utc)
                 self.last_error = None
 
+                current_firing_identities: Set[str] = set()
+                current_firing_service_alert: Set[tuple] = set()
+
                 for alert in alerts:
                     state = str(alert.get("state", "")).lower()
                     # Only process firing alerts; ignore pending or inactive
                     if state != "firing":
                         continue
 
+                    labels = alert.get("labels", {})
+                    identity = self.compute_alert_identity(labels)
+                    current_firing_identities.add(identity)
+
+                    alert_name = labels.get("alertname") or labels.get("alert_name", "")
+                    service = labels.get("service", "")
+                    instance = labels.get("instance")
+                    if service and alert_name:
+                        current_firing_service_alert.add((service, alert_name))
+
                     episode_id = self.compute_episode_id(alert)
+                    incident_id: Optional[str] = None
 
                     # Deduplication check: in-memory or persisted in DB
                     if episode_id in self._seen_episodes:
-                        continue
-
-                    if is_alert_episode_ingested(episode_id):
+                        tracked = self._tracked_firing_alerts.get(identity)
+                        if tracked and tracked.get("incident_id"):
+                            incident_id = tracked["incident_id"]
+                        else:
+                            active_inc = get_active_incident_by_service_alert(service, alert_name)
+                            if active_inc:
+                                incident_id = active_inc["incident_id"]
+                    elif is_alert_episode_ingested(episode_id):
                         self._seen_episodes.add(episode_id)
+                        tracked = self._tracked_firing_alerts.get(identity)
+                        if tracked and tracked.get("incident_id"):
+                            incident_id = tracked["incident_id"]
+                        else:
+                            active_inc = get_active_incident_by_service_alert(service, alert_name)
+                            if active_inc:
+                                incident_id = active_inc["incident_id"]
+                    else:
+                        # Normalize into AlertSignal
+                        signal = normalize_prometheus_alert(alert, episode_id=episode_id)
+                        if not signal.alert_name or not signal.service:
+                            continue
+
+                        # Ingest via existing incident manager
+                        outcome = handle_firing_alert(signal)
+                        incident_id = outcome.get("incident_id")
+
+                        self._seen_episodes.add(episode_id)
+                        self.alerts_ingested_last_cycle += 1
+                        self.total_alerts_ingested += 1
+
+                    # Track this alert as currently firing
+                    self._tracked_firing_alerts[identity] = {
+                        "identity": identity,
+                        "service": service,
+                        "alert_name": alert_name,
+                        "instance": instance,
+                        "incident_id": incident_id,
+                        "labels": dict(labels),
+                    }
+
+                # Resolution synchronization:
+                # Find previously tracked firing alerts that are no longer active/firing in Prometheus
+                disappeared_identities = set(self._tracked_firing_alerts.keys()) - current_firing_identities
+                for disappeared_id in disappeared_identities:
+                    tracked = self._tracked_firing_alerts.pop(disappeared_id)
+                    service = tracked["service"]
+                    alert_name = tracked["alert_name"]
+
+                    # If this (service, alert_name) is still firing on another instance/identity, do not resolve yet
+                    if (service, alert_name) in current_firing_service_alert:
                         continue
 
-                    # Normalize into AlertSignal
-                    signal = normalize_prometheus_alert(alert, episode_id=episode_id)
-                    if not signal.alert_name or not signal.service:
-                        continue
+                    target_incident_id = tracked.get("incident_id")
+                    if not target_incident_id:
+                        active_inc = get_active_incident_by_service_alert(service, alert_name)
+                        if active_inc:
+                            target_incident_id = active_inc["incident_id"]
 
-                    # Ingest via existing incident manager
-                    handle_firing_alert(signal)
-
-                    self._seen_episodes.add(episode_id)
-                    self.alerts_ingested_last_cycle += 1
-                    self.total_alerts_ingested += 1
+                    if target_incident_id:
+                        res = resolve_incident_by_id(target_incident_id)
+                        if res and res.get("action") == "RESOLVED":
+                            self.alerts_resolved_last_cycle += 1
+                            self.total_alerts_resolved += 1
+                            logger.info(
+                                "Prometheus poller: alert '%s' on '%s' cleared. Auto-resolved incident %s.",
+                                alert_name,
+                                service,
+                                target_incident_id,
+                            )
+                        elif res and res.get("action") == "ALREADY_RESOLVED":
+                            logger.info(
+                                "Prometheus poller: alert '%s' on '%s' cleared. Incident %s was already resolved.",
+                                alert_name,
+                                service,
+                                target_incident_id,
+                            )
 
                 logger.debug(
-                    "Poll cycle complete. Fetched: %d, Ingested: %d",
+                    "Poll cycle complete. Fetched: %d, Ingested: %d, Resolved: %d",
                     self.alerts_fetched_last_cycle,
                     self.alerts_ingested_last_cycle,
+                    self.alerts_resolved_last_cycle,
                 )
 
             except Exception as exc:
@@ -182,6 +277,7 @@ class PrometheusAlertPoller:
             return {
                 "fetched": self.alerts_fetched_last_cycle,
                 "ingested": self.alerts_ingested_last_cycle,
+                "resolved": self.alerts_resolved_last_cycle,
                 "error": self.last_error,
             }
 
@@ -212,8 +308,10 @@ class PrometheusAlertPoller:
             "last_error": self.last_error,
             "alerts_fetched_last_cycle": self.alerts_fetched_last_cycle,
             "alerts_ingested_last_cycle": self.alerts_ingested_last_cycle,
+            "alerts_resolved_last_cycle": self.alerts_resolved_last_cycle,
             "total_polls": self.total_polls,
             "total_alerts_ingested": self.total_alerts_ingested,
+            "total_alerts_resolved": self.total_alerts_resolved,
         }
 
 

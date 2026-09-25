@@ -64,7 +64,7 @@ def normalize_prometheus_alert(prom_alert: Dict[str, Any], episode_id: Optional[
         raw_payload["source"] = "prometheus_poller"
 
     return AlertSignal(
-        alert_name=labels.get("alertname", ""),
+        alert_name=labels.get("alertname") or labels.get("alert_name", ""),
         service=labels.get("service", ""),
         severity=labels.get("severity", "unknown"),
         status=str(prom_alert.get("state", "firing")).lower(),

@@ -91,5 +91,7 @@ class PollerStatusResponse(BaseModel):
     last_error: Optional[str] = None
     alerts_fetched_last_cycle: int
     alerts_ingested_last_cycle: int
+    alerts_resolved_last_cycle: int = 0
     total_polls: int
     total_alerts_ingested: int
+    total_alerts_resolved: int = 0
