@@ -95,3 +95,26 @@ class PollerStatusResponse(BaseModel):
     total_polls: int
     total_alerts_ingested: int
     total_alerts_resolved: int = 0
+
+class EvidenceItemResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    evidence_id: str = Field(..., description="Unique evidence ID")
+    incident_id: str = Field(..., description="Associated incident ID")
+    evidence_type: str = Field(..., description="Type of evidence: metric, health, alert, log, timeline")
+    source: str = Field(..., description="Source of telemetry (e.g. prometheus)")
+    name: str = Field(..., description="Metric or evidence name")
+    value: Any = Field(..., description="Observed telemetry value")
+    timestamp: Any = Field(..., description="Observation timestamp")
+    metadata: Optional[Any] = Field(default_factory=dict, description="Metadata and labels")
+    description: Optional[str] = Field(None, description="Contextual description")
+    created_at: Optional[Any] = None
+
+class IncidentEvidenceResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    status: str = Field("success", description="Response status")
+    incident_id: str = Field(..., description="Incident ID")
+    count: int = Field(default=0, description="Number of evidence records returned")
+    evidence: List[EvidenceItemResponse] = Field(default_factory=list, description="Chronologically ordered evidence list")
+

@@ -10,7 +10,9 @@ from app.models.schemas import (
     IncidentActionDetail,
     ResolveIncidentResponse,
     PollerStatusResponse,
+    IncidentEvidenceResponse,
 )
+from app.db.repository import get_incident_by_id, get_evidence_by_incident_id
 from app.detection.detector import normalize_alert
 from app.detection.poller import poller
 from app.incident.manager import handle_firing_alert, resolve_incident_by_id
@@ -108,3 +110,31 @@ def resolve_incident_endpoint(incident_id: str):
 def get_poller_status():
     """Report whether polling is enabled, running, last poll times, and alert metrics."""
     return poller.get_status()
+
+@app.get(
+    "/api/v1/incidents/{incident_id}/evidence",
+    response_model=IncidentEvidenceResponse,
+    status_code=status.HTTP_200_OK,
+)
+def get_incident_evidence_endpoint(incident_id: str):
+    """
+    Retrieve all persisted evidence for the specified incident ordered chronologically.
+    - Returns 404 if incident does not exist.
+    - Returns empty evidence collection if incident exists but has no evidence.
+    - Reads persisted evidence only; does not trigger new evidence collection.
+    """
+    incident = get_incident_by_id(incident_id)
+    if incident is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident '{incident_id}' not found",
+        )
+
+    evidence_items = get_evidence_by_incident_id(incident_id)
+    return IncidentEvidenceResponse(
+        status="success",
+        incident_id=incident_id,
+        count=len(evidence_items),
+        evidence=evidence_items,
+    )
+
