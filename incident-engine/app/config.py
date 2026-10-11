@@ -17,3 +17,8 @@ CORRELATION_WINDOW_SECONDS: int = int(os.getenv("CORRELATION_WINDOW_SECONDS", "3
 PROMETHEUS_POLL_INTERVAL_SECONDS: int = int(os.getenv("PROMETHEUS_POLL_INTERVAL_SECONDS", "10"))
 ENABLE_PROMETHEUS_POLLING: bool = os.getenv("ENABLE_PROMETHEUS_POLLING", "true").lower() in ("true", "1", "yes")
 PROMETHEUS_REQUEST_TIMEOUT_SECONDS: float = float(os.getenv("PROMETHEUS_REQUEST_TIMEOUT_SECONDS", "5.0"))
+
+# Google Gemini LLM Provider Configuration
+GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
+GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
+GEMINI_REQUEST_TIMEOUT_SECONDS: float = float(os.getenv("GEMINI_REQUEST_TIMEOUT_SECONDS", "30.0"))

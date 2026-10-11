@@ -17,6 +17,18 @@ from app.detection.detector import normalize_alert
 from app.detection.poller import poller
 from app.evidence import collect_incident_evidence
 from app.incident.manager import handle_firing_alert, resolve_incident_by_id
+from app.investigation import (
+    investigate_incident,
+    IncidentNotFoundError,
+    ProviderAuthenticationError,
+    ProviderQuotaExceededError,
+    ProviderRateLimitError,
+    ProviderModelUnavailableError,
+    ProviderTimeoutError,
+    InvestigationValidationError,
+    GroundTruthLeakageError,
+    InvestigationError,
+)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -168,4 +180,68 @@ def collect_incident_evidence_endpoint(incident_id: str):
         "evidence": result.evidence,
         "error": result.error,
     }
+
+
+@app.post(
+    "/api/v1/incidents/{incident_id}/investigate",
+    status_code=status.HTTP_200_OK,
+)
+def investigate_incident_endpoint(
+    incident_id: str,
+    strict: bool = True,
+):
+    """
+    Trigger an AI-assisted root cause investigation for an incident using Google Gemini.
+    - Retrieves persisted incident metadata and observed telemetry evidence.
+    - Enforces ground-truth isolation structurally.
+    - Solicits a validated, structured root-cause analysis.
+    - Validates evidence references, metric values, and diagnostic recommendations.
+    """
+    try:
+        return investigate_incident(incident_id=incident_id, strict=strict)
+    except IncidentNotFoundError as err:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(err),
+        )
+    except ProviderAuthenticationError as err:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"LLM Provider Authentication Failed: {err}",
+        )
+    except ProviderQuotaExceededError as err:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"LLM Provider Quota Exceeded: {err}",
+        )
+    except ProviderRateLimitError as err:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"LLM Provider Rate Limit Exceeded: {err}",
+        )
+    except ProviderModelUnavailableError as err:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"LLM Provider Model Unavailable: {err}",
+        )
+    except ProviderTimeoutError as err:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=f"LLM Request Timed Out: {err}",
+        )
+    except InvestigationValidationError as err:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Investigation Output Validation Failed: {err}",
+        )
+    except GroundTruthLeakageError as err:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Ground Truth Isolation Violation: {err}",
+        )
+    except InvestigationError as err:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Investigation Failed: {err}",
+        )
 
