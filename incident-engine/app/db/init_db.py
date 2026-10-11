@@ -103,7 +103,29 @@ def init_db():
                 ON incident_evidence (evidence_type);
             """)
 
-    print("Tables 'incidents', 'incident_alerts', and 'incident_evidence' initialized successfully.")
+            # 4. Evaluation Scenarios / Ground Truth Table (Strictly separated from operational telemetry)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS evaluation_scenarios (
+                    id SERIAL PRIMARY KEY,
+                    scenario_id VARCHAR(128) UNIQUE NOT NULL,
+                    name VARCHAR(256) NOT NULL,
+                    description TEXT,
+                    injected_fault JSONB NOT NULL,
+                    affected_service VARCHAR(64) NOT NULL,
+                    expected_root_cause TEXT NOT NULL,
+                    expected_alert VARCHAR(128) NOT NULL,
+                    expected_evidence JSONB NOT NULL,
+                    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_eval_scenarios_service 
+                ON evaluation_scenarios (affected_service);
+            """)
+
+    print("Tables 'incidents', 'incident_alerts', 'incident_evidence', and 'evaluation_scenarios' initialized successfully.")
 
 if __name__ == "__main__":
     init_db()
