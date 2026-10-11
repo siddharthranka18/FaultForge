@@ -313,17 +313,29 @@ def create_incident_evidence(
                 "created_at": row[10],
             }
 
-def get_evidence_by_incident_id(incident_id: str) -> List[Dict[str, Any]]:
-    """Retrieve all evidence records linked to a specific incident."""
+def get_evidence_by_incident_id(
+    incident_id: str,
+    name: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Retrieve all evidence records linked to a specific incident, optionally filtered by metric name."""
     with get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("""
-                SELECT id, evidence_id, incident_id, evidence_type, source, name,
-                       value, timestamp, metadata, description, created_at
-                FROM incident_evidence
-                WHERE incident_id = %s
-                ORDER BY timestamp ASC, id ASC;
-            """, (incident_id,))
+            if name:
+                cur.execute("""
+                    SELECT id, evidence_id, incident_id, evidence_type, source, name,
+                           value, timestamp, metadata, description, created_at
+                    FROM incident_evidence
+                    WHERE incident_id = %s AND name = %s
+                    ORDER BY timestamp ASC, id ASC;
+                """, (incident_id, name))
+            else:
+                cur.execute("""
+                    SELECT id, evidence_id, incident_id, evidence_type, source, name,
+                           value, timestamp, metadata, description, created_at
+                    FROM incident_evidence
+                    WHERE incident_id = %s
+                    ORDER BY timestamp ASC, id ASC;
+                """, (incident_id,))
             rows = cur.fetchall()
             return [
                 {
@@ -341,6 +353,10 @@ def get_evidence_by_incident_id(incident_id: str) -> List[Dict[str, Any]]:
                 }
                 for r in rows
             ]
+
+def get_evidence_history_for_metric(incident_id: str, metric_name: str) -> List[Dict[str, Any]]:
+    """Retrieve chronological observation history of a specific metric for an incident."""
+    return get_evidence_by_incident_id(incident_id, name=metric_name)
 
 def get_evidence_by_id(evidence_id: str) -> Optional[Dict[str, Any]]:
     """Retrieve a single evidence record by its unique evidence_id."""

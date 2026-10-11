@@ -68,9 +68,29 @@ class EvidenceModel(BaseModel):
             if data.get("timestamp") is None:
                 data["timestamp"] = datetime.now(timezone.utc)
 
+            # Preserve collection_timestamp in metadata if passed at top level
+            if data.get("collection_timestamp"):
+                ct = data["collection_timestamp"]
+                ct_iso = ct.isoformat() if isinstance(ct, datetime) else str(ct)
+                if isinstance(data.get("metadata"), dict):
+                    data["metadata"].setdefault("collection_timestamp", ct_iso)
+
         return data
 
     @property
     def labels(self) -> Dict[str, Any]:
         """Convenience property allowing .labels to access the structured metadata/labels."""
         return self.metadata
+
+    @property
+    def collection_timestamp(self) -> Optional[datetime]:
+        """Convenience property returning the collection timestamp if recorded."""
+        raw = self.metadata.get("collection_timestamp") or self.metadata.get("collected_at")
+        if raw:
+            if isinstance(raw, datetime):
+                return raw
+            try:
+                return datetime.fromisoformat(str(raw))
+            except Exception:
+                pass
+        return self.timestamp

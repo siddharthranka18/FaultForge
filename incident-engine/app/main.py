@@ -1,5 +1,5 @@
 from contextlib import asynccontextmanager
-from typing import List, Union
+from typing import List, Union, Optional
 from fastapi import FastAPI, HTTPException, Response, status
 from app.db.database import get_connection
 from app.models.schemas import (
@@ -15,6 +15,7 @@ from app.models.schemas import (
 from app.db.repository import get_incident_by_id, get_evidence_by_incident_id
 from app.detection.detector import normalize_alert
 from app.detection.poller import poller
+from app.evidence import collect_incident_evidence
 from app.incident.manager import handle_firing_alert, resolve_incident_by_id
 
 @asynccontextmanager
@@ -116,9 +117,11 @@ def get_poller_status():
     response_model=IncidentEvidenceResponse,
     status_code=status.HTTP_200_OK,
 )
-def get_incident_evidence_endpoint(incident_id: str):
+def get_incident_evidence_endpoint(incident_id: str, name: Optional[str] = None):
     """
     Retrieve all persisted evidence for the specified incident ordered chronologically.
+    - Preserves all historical observations across multiple collection runs.
+    - Optional `name` parameter filters history for a specific metric.
     - Returns 404 if incident does not exist.
     - Returns empty evidence collection if incident exists but has no evidence.
     - Reads persisted evidence only; does not trigger new evidence collection.
@@ -130,11 +133,39 @@ def get_incident_evidence_endpoint(incident_id: str):
             detail=f"Incident '{incident_id}' not found",
         )
 
-    evidence_items = get_evidence_by_incident_id(incident_id)
+    evidence_items = get_evidence_by_incident_id(incident_id, name=name)
     return IncidentEvidenceResponse(
         status="success",
         incident_id=incident_id,
         count=len(evidence_items),
         evidence=evidence_items,
     )
+
+
+@app.post(
+    "/api/v1/incidents/{incident_id}/evidence/collect",
+    status_code=status.HTTP_200_OK,
+)
+def collect_incident_evidence_endpoint(incident_id: str):
+    """
+    Trigger an on-demand evidence collection snapshot for an incident.
+    Stores new immutable evidence observations without mutating incident lifecycle.
+    """
+    incident = get_incident_by_id(incident_id)
+    if incident is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident '{incident_id}' not found",
+        )
+
+    result = collect_incident_evidence(incident_id)
+    return {
+        "status": "success" if result.success else "error",
+        "incident_id": result.incident_id,
+        "collected_count": result.collected_count,
+        "collection_timestamp": result.collection_timestamp.isoformat() if result.collection_timestamp else None,
+        "queries_attempted": result.queries_attempted,
+        "evidence": result.evidence,
+        "error": result.error,
+    }
 

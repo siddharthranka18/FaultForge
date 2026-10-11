@@ -42,6 +42,13 @@ class EvidenceCollectionResult(BaseModel):
     error: Optional[str] = Field(None, description="Error message if collection failed or Prometheus was unavailable")
     queries_attempted: List[str] = Field(default_factory=list, description="PromQL queries evaluated")
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    collection_timestamp: Optional[datetime] = Field(default=None, description="Timestamp of collection operation")
+
+    def model_post_init(self, __context: Any) -> None:
+        if self.collection_timestamp is None:
+            self.collection_timestamp = self.timestamp
+        elif self.timestamp is None:
+            self.timestamp = self.collection_timestamp
 
 
 def get_metric_queries_for_incident(service: str, alert_name: str) -> List[MetricQueryDefinition]:
@@ -168,7 +175,11 @@ class EvidenceCollector:
     def __init__(self, prometheus_client: Optional[PrometheusClient] = None):
         self.prometheus_client = prometheus_client or PrometheusClient()
 
-    def collect_evidence_for_incident(self, incident_id: str) -> EvidenceCollectionResult:
+    def collect_evidence_for_incident(
+        self,
+        incident_id: str,
+        collection_timestamp: Optional[datetime] = None,
+    ) -> EvidenceCollectionResult:
         """
         Synchronously collect observable evidence for an incident:
         1. Retrieve incident details by incident_id.
@@ -178,6 +189,9 @@ class EvidenceCollector:
         5. Persist observed metric series using the EvidenceModel.
         6. Preserves incident lifecycle state without modifying it.
         """
+        if collection_timestamp is None:
+            collection_timestamp = datetime.now(timezone.utc)
+
         # 1. Retrieve incident
         incident = get_incident_by_id(incident_id)
         if not incident:
@@ -252,12 +266,14 @@ class EvidenceCollector:
                     meta["raw_value"] = series.raw_value
                 meta["incident_service"] = service
                 meta["incident_alert_name"] = alert_name
+                meta["collection_timestamp"] = collection_timestamp.isoformat()
+                meta["collected_at"] = collection_timestamp.isoformat()
 
-                # Observation timestamp from Prometheus sample or current UTC
+                # Observation timestamp from Prometheus sample or collection timestamp
                 sample_time = (
                     datetime.fromtimestamp(series.timestamp, timezone.utc)
                     if series.timestamp
-                    else datetime.now(timezone.utc)
+                    else collection_timestamp
                 )
 
                 # Validate schema with EvidenceModel
@@ -307,10 +323,19 @@ class EvidenceCollector:
             collected_count=len(collected_records),
             evidence=collected_records,
             queries_attempted=queries_attempted,
+            timestamp=collection_timestamp,
+            collection_timestamp=collection_timestamp,
         )
 
-    async def collect_evidence_for_incident_async(self, incident_id: str) -> EvidenceCollectionResult:
+    async def collect_evidence_for_incident_async(
+        self,
+        incident_id: str,
+        collection_timestamp: Optional[datetime] = None,
+    ) -> EvidenceCollectionResult:
         """Asynchronous variant of collect_evidence_for_incident using async Prometheus queries."""
+        if collection_timestamp is None:
+            collection_timestamp = datetime.now(timezone.utc)
+
         incident = get_incident_by_id(incident_id)
         if not incident:
             return EvidenceCollectionResult(
@@ -359,11 +384,13 @@ class EvidenceCollector:
                     meta["raw_value"] = series.raw_value
                 meta["incident_service"] = service
                 meta["incident_alert_name"] = alert_name
+                meta["collection_timestamp"] = collection_timestamp.isoformat()
+                meta["collected_at"] = collection_timestamp.isoformat()
 
                 sample_time = (
                     datetime.fromtimestamp(series.timestamp, timezone.utc)
                     if series.timestamp
-                    else datetime.now(timezone.utc)
+                    else collection_timestamp
                 )
 
                 ev_model = EvidenceModel(
@@ -398,13 +425,20 @@ class EvidenceCollector:
             collected_count=len(collected_records),
             evidence=collected_records,
             queries_attempted=queries_attempted,
+            timestamp=collection_timestamp,
+            collection_timestamp=collection_timestamp,
         )
 
 
 def collect_incident_evidence(
     incident_id: str,
     prometheus_client: Optional[PrometheusClient] = None,
+    collection_timestamp: Optional[datetime] = None,
 ) -> EvidenceCollectionResult:
     """Helper function to collect evidence for an incident using a standard EvidenceCollector."""
     collector = EvidenceCollector(prometheus_client=prometheus_client)
-    return collector.collect_evidence_for_incident(incident_id)
+    return collector.collect_evidence_for_incident(
+        incident_id,
+        collection_timestamp=collection_timestamp,
+    )
+

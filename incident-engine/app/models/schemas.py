@@ -1,5 +1,5 @@
 from typing import List, Optional, Any, Union
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, model_validator
 
 class AlertLabels(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -106,9 +106,22 @@ class EvidenceItemResponse(BaseModel):
     name: str = Field(..., description="Metric or evidence name")
     value: Any = Field(..., description="Observed telemetry value")
     timestamp: Any = Field(..., description="Observation timestamp")
+    collection_timestamp: Optional[Any] = Field(None, description="Collection run/snapshot timestamp")
     metadata: Optional[Any] = Field(default_factory=dict, description="Metadata and labels")
     description: Optional[str] = Field(None, description="Contextual description")
     created_at: Optional[Any] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def populate_collection_ts(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            if not data.get("collection_timestamp"):
+                meta = data.get("metadata") or {}
+                if isinstance(meta, dict) and meta.get("collection_timestamp"):
+                    data["collection_timestamp"] = meta["collection_timestamp"]
+                else:
+                    data["collection_timestamp"] = data.get("timestamp")
+        return data
 
 class IncidentEvidenceResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
