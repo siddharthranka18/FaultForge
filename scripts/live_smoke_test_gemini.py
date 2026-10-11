@@ -76,8 +76,11 @@ def main():
             print(f"  [+] Model '{model_name}' is accessible: {available}")
         except ProviderModelUnavailableError as err:
             print(f"  [!] Configured model '{model_name}' is not accessible: {err}")
-            print("      Tip: try setting GEMINI_MODEL to an accessible model (e.g. gemini-2.5-flash or gemini-1.5-flash)")
+            print("      Tip: try setting GEMINI_MODEL to an accessible model (e.g. gemini-2.5-flash-lite or gemini-3.5-flash-lite)")
             sys.exit(1)
+        except ProviderTimeoutError as err:
+            print(f"  [!] Model metadata lookup timed out: {err}")
+            print("      Proceeding to direct generation test to verify access...")
 
         print("\n[Step 2] Sending single minimal investigation query...")
         synthetic_context = {

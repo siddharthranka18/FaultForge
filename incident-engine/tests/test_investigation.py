@@ -473,6 +473,75 @@ def test_gemini_model_availability_verification():
         provider.verify_model_availability()
 
 
+def test_gemini_model_availability_timeout_fallback_success():
+    """Verify verify_model_availability falls back to minimal generation probe on transient metadata timeout."""
+    mock_client = MagicMock()
+    provider = GeminiProvider(api_key="test-key", model_name="gemini-3.5-flash-lite", client=mock_client)
+
+    # models.get times out with SSL handshake timeout
+    mock_client.models.get.side_effect = TimeoutError("_ssl.c:983: The handshake operation timed out")
+
+    # Minimal probe generation succeeds
+    mock_probe_response = MagicMock()
+    mock_probe_response.text = "pong"
+    mock_client.models.generate_content.return_value = mock_probe_response
+
+    assert provider.verify_model_availability(fallback_to_generation=True) is True
+    mock_client.models.generate_content.assert_called_once()
+
+
+def test_gemini_model_availability_timeout_without_fallback_raises_timeout_error():
+    """Verify verify_model_availability raises ProviderTimeoutError when fallback is disabled."""
+    mock_client = MagicMock()
+    provider = GeminiProvider(api_key="test-key", model_name="gemini-3.5-flash-lite", client=mock_client)
+
+    mock_client.models.get.side_effect = TimeoutError("_ssl.c:983: The handshake operation timed out")
+
+    with pytest.raises(ProviderTimeoutError) as exc_info:
+        provider.verify_model_availability(fallback_to_generation=False)
+    assert "timed out" in str(exc_info.value)
+
+
+def test_gemini_model_availability_probe_timeout_raises_timeout_error():
+    """Verify ProviderTimeoutError is raised when both metadata lookup and fallback probe time out."""
+    mock_client = MagicMock()
+    provider = GeminiProvider(api_key="test-key", model_name="gemini-3.5-flash-lite", client=mock_client)
+
+    mock_client.models.get.side_effect = TimeoutError("The handshake operation timed out")
+    mock_client.models.generate_content.side_effect = TimeoutError("The read operation timed out")
+
+    with pytest.raises(ProviderTimeoutError):
+        provider.verify_model_availability(fallback_to_generation=True)
+
+
+def test_gemini_model_availability_probe_detects_unavailable_model():
+    """Verify fallback generation probe still surfaces ProviderModelUnavailableError if model is 404."""
+    from google.genai import errors
+
+    mock_client = MagicMock()
+    provider = GeminiProvider(api_key="test-key", model_name="gemini-nonexistent", client=mock_client)
+
+    mock_client.models.get.side_effect = TimeoutError("The handshake operation timed out")
+    mock_client.models.generate_content.side_effect = errors.ClientError(
+        code=404, response_json={"error": {"message": "Model not found"}}
+    )
+
+    with pytest.raises(ProviderModelUnavailableError):
+        provider.verify_model_availability(fallback_to_generation=True)
+
+
+def test_gemini_http_options_timeout_in_milliseconds():
+    """Verify GeminiProvider converts seconds to milliseconds for google.genai types.HttpOptions."""
+    with patch("google.genai.Client") as mock_client_cls:
+        provider = GeminiProvider(api_key="fake-test-key", timeout_seconds=45.0)
+        assert provider.timeout_seconds == 45.0
+        mock_client_cls.assert_called_once()
+        _, kwargs = mock_client_cls.call_args
+        http_options = kwargs.get("http_options")
+        assert http_options is not None
+        assert http_options.timeout == 45000  # 45 seconds * 1000 = 45000 ms
+
+
 # ============================================================================
 # Requirement 9: HTTP Endpoint integration (/api/v1/incidents/{id}/investigate)
 # ============================================================================

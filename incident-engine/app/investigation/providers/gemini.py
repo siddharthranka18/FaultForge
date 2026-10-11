@@ -22,6 +22,33 @@ from app.investigation.providers.base import LLMProvider
 logger = logging.getLogger("faultforge.incident_engine.investigation.gemini")
 
 
+def sanitize_schema_for_gemini(schema_or_model: Any) -> Any:
+    """
+    Remove 'additionalProperties' from JSON schema recursively.
+    Google GenAI in Developer API mode (non-Vertex) rejects schemas with additionalProperties.
+    """
+    if hasattr(schema_or_model, "model_json_schema"):
+        raw = schema_or_model.model_json_schema()
+    elif isinstance(schema_or_model, dict):
+        import copy
+        raw = copy.deepcopy(schema_or_model)
+    else:
+        return schema_or_model
+
+    def _strip(d: Any) -> Any:
+        if isinstance(d, dict):
+            d.pop("additionalProperties", None)
+            d.pop("additional_properties", None)
+            for v in d.values():
+                _strip(v)
+        elif isinstance(d, list):
+            for item in d:
+                _strip(item)
+        return d
+
+    return _strip(raw)
+
+
 class GeminiProvider(LLMProvider):
     """
     Google Gemini provider implementing LLMProvider using the official `google-genai` SDK.
@@ -61,7 +88,11 @@ class GeminiProvider(LLMProvider):
                 from google import genai
                 from google.genai import types
 
-                http_options = types.HttpOptions(timeout=self._timeout_seconds)
+                # Note: google.genai types.HttpOptions expects timeout in milliseconds.
+                # Passing float seconds (e.g. 30.0) causes httpx to set timeout to 30ms (0.03s),
+                # which results in premature SSL handshake or read timeouts.
+                timeout_ms = int(self._timeout_seconds * 1000) if self._timeout_seconds else None
+                http_options = types.HttpOptions(timeout=timeout_ms) if timeout_ms else None
                 self._client = genai.Client(
                     api_key=resolved_api_key,
                     http_options=http_options,
@@ -81,6 +112,10 @@ class GeminiProvider(LLMProvider):
         return self._model_name
 
     @property
+    def timeout_seconds(self) -> float:
+        return self._timeout_seconds
+
+    @property
     def client(self) -> Any:
         return self._client
 
@@ -98,7 +133,7 @@ class GeminiProvider(LLMProvider):
         config = types.GenerateContentConfig(
             system_instruction=system_instruction,
             response_mime_type="application/json",
-            response_schema=response_schema,
+            response_schema=sanitize_schema_for_gemini(response_schema),
             temperature=0.1,
         )
 
@@ -111,9 +146,8 @@ class GeminiProvider(LLMProvider):
         except errors.APIError as err:
             self._handle_api_error(err)
         except (TimeoutError, Exception) as exc:
-            # Check for timeout exceptions from httpx or standard library
             exc_str = str(exc).lower()
-            if "timeout" in exc_str or "timed out" in exc_str:
+            if "timeout" in exc_str or "timed out" in exc_str or "handshake" in exc_str:
                 raise ProviderTimeoutError(
                     f"Gemini request timed out after {self._timeout_seconds}s: {exc}"
                 ) from exc
@@ -143,12 +177,15 @@ class GeminiProvider(LLMProvider):
                 f"Malformed JSON returned by Gemini: {jde}"
             ) from jde
 
-    def verify_model_availability(self) -> bool:
+    def verify_model_availability(self, fallback_to_generation: bool = True) -> bool:
         """
         Verify that the configured model exists and can be retrieved with the current credentials.
+        If the metadata check encounters a transient connection/read timeout,
+        optionally falls back to verifying via a lightweight generation probe.
         """
-        from google.genai import errors
+        from google.genai import errors, types
 
+        # Step 1: Attempt standard metadata lookup
         try:
             model_info = self._client.models.get(model=self._model_name)
             return bool(model_info)
@@ -164,10 +201,57 @@ class GeminiProvider(LLMProvider):
                 raise ProviderModelUnavailableError(
                     f"Configured Gemini model '{self._model_name}' is not found: {exc}"
                 ) from exc
-            logger.error("Error verifying Gemini model availability: %s", exc)
-            raise ProviderResponseError(
-                f"Failed to verify model '{self._model_name}': {exc}"
-            ) from exc
+
+            is_timeout = (
+                isinstance(exc, TimeoutError)
+                or "timeout" in exc_str
+                or "timed out" in exc_str
+                or "handshake" in exc_str
+            )
+            if not is_timeout:
+                logger.error("Error verifying Gemini model availability: %s", exc)
+                raise ProviderResponseError(
+                    f"Failed to verify model '{self._model_name}': {exc}"
+                ) from exc
+
+            if not fallback_to_generation:
+                raise ProviderTimeoutError(
+                    f"Gemini model availability check timed out after {self._timeout_seconds}s: {exc}"
+                ) from exc
+
+            # Step 2: Fallback verification via minimal generation probe
+            logger.warning(
+                "Model metadata lookup timed out (%s); attempting fallback verification via minimal generation probe.",
+                exc,
+            )
+            try:
+                probe_config = types.GenerateContentConfig(max_output_tokens=1)
+                probe_response = self._client.models.generate_content(
+                    model=self._model_name,
+                    contents="ping",
+                    config=probe_config,
+                )
+                return bool(probe_response and getattr(probe_response, "text", None) is not None)
+            except errors.APIError as probe_err:
+                if getattr(probe_err, "code", None) == 404 or "not found" in str(probe_err).lower():
+                    raise ProviderModelUnavailableError(
+                        f"Configured Gemini model '{self._model_name}' was not found or is unavailable for this project."
+                    ) from probe_err
+                self._handle_api_error(probe_err)
+            except Exception as probe_exc:
+                probe_str = str(probe_exc).lower()
+                if "not found" in probe_str or "404" in probe_str:
+                    raise ProviderModelUnavailableError(
+                        f"Configured Gemini model '{self._model_name}' is not found: {probe_exc}"
+                    ) from probe_exc
+                if isinstance(probe_exc, TimeoutError) or "timeout" in probe_str or "timed out" in probe_str or "handshake" in probe_str:
+                    raise ProviderTimeoutError(
+                        f"Gemini model verification fallback timed out after {self._timeout_seconds}s: {probe_exc}"
+                    ) from probe_exc
+                logger.error("Error during fallback model verification: %s", probe_exc)
+                raise ProviderResponseError(
+                    f"Failed to verify model '{self._model_name}' during fallback: {probe_exc}"
+                ) from probe_exc
 
     def _handle_api_error(self, err: Any) -> None:
         """Map google.genai.errors.APIError status codes and messages to domain exceptions."""
