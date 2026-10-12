@@ -56,7 +56,7 @@ class QueryPrometheusTool(DiagnosticTool):
         }
 
     def execute(self, **kwargs: Any) -> DiagnosticObservation:
-        query = kwargs.get("query")
+        query = kwargs.get("query") or kwargs.get("promql") or kwargs.get("expression")
         if not query or not isinstance(query, str):
             raise DisallowedActionError("Argument 'query' is required and must be a non-empty string.")
 
@@ -74,7 +74,7 @@ class QueryPrometheusTool(DiagnosticTool):
         evidence_id = f"evi-diag-prom-{uuid.uuid4().hex[:8]}"
 
         try:
-            query_result = self._client.query_sync(promql=clean_query, time=eval_time)
+            query_result = self._client.query_sync(query=clean_query, time=eval_time)
 
             if query_result.success and query_result.has_data:
                 first_val = query_result.first_value

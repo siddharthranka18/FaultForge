@@ -26,8 +26,15 @@ incident_engine_dir = Path(__file__).resolve().parent.parent / "incident-engine"
 sys.path.insert(0, str(incident_engine_dir))
 
 from dotenv import load_dotenv
+repo_root = Path(__file__).resolve().parent.parent
 load_dotenv(incident_engine_dir / ".env")
+load_dotenv(repo_root / ".env")
 load_dotenv()
+# Fallback to .env.example if key was placed there
+if not os.getenv("GEMINI_API_KEY"):
+    load_dotenv(repo_root / ".env.example")
+if not os.getenv("GEMINI_API_KEY"):
+    load_dotenv(incident_engine_dir / ".env.example")
 
 
 def main():

@@ -46,7 +46,12 @@ class CheckServiceAlertsTool(DiagnosticTool):
         }
 
     def execute(self, **kwargs: Any) -> DiagnosticObservation:
-        service_name = kwargs.get("service_name")
+        service_name = (
+            kwargs.get("service_name")
+            or kwargs.get("service")
+            or kwargs.get("target_service")
+            or kwargs.get("name")
+        )
         if not service_name or not isinstance(service_name, str):
             raise DisallowedActionError("Argument 'service_name' is required and must be a string.")
 
@@ -55,7 +60,7 @@ class CheckServiceAlertsTool(DiagnosticTool):
         promql = f'ALERTS{{service="{clean_service}"}}'
 
         try:
-            query_result = self._client.query_sync(promql=promql)
+            query_result = self._client.query_sync(query=promql)
             if query_result.success:
                 firing_alerts = []
                 for s in query_result.results:

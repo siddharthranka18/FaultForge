@@ -66,7 +66,7 @@ class GeminiProvider(LLMProvider):
             model_name
             or os.getenv("GEMINI_MODEL")
             or GEMINI_MODEL
-            or "gemini-2.5-flash-lite"
+            or "gemini-3.5-flash-lite"
         )
         self._timeout_seconds = (
             timeout_seconds
@@ -74,7 +74,7 @@ class GeminiProvider(LLMProvider):
             else float(os.getenv("GEMINI_REQUEST_TIMEOUT_SECONDS", GEMINI_REQUEST_TIMEOUT_SECONDS))
         )
 
-        resolved_api_key = api_key or os.getenv("GEMINI_API_KEY") or GEMINI_API_KEY
+        resolved_api_key = api_key or os.getenv("GEMINI_API_KEY")
 
         if client is not None:
             self._client = client

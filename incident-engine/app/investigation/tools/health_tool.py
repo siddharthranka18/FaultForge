@@ -74,7 +74,12 @@ class CheckServiceHealthTool(DiagnosticTool):
         }
 
     def execute(self, **kwargs: Any) -> DiagnosticObservation:
-        service_name = kwargs.get("service_name")
+        service_name = (
+            kwargs.get("service_name")
+            or kwargs.get("service")
+            or kwargs.get("target_service")
+            or kwargs.get("name")
+        )
         if not service_name or not isinstance(service_name, str):
             raise DisallowedActionError("Argument 'service_name' is required and must be a string.")
 

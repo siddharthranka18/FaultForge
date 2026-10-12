@@ -20,5 +20,5 @@ PROMETHEUS_REQUEST_TIMEOUT_SECONDS: float = float(os.getenv("PROMETHEUS_REQUEST_
 
 # Google Gemini LLM Provider Configuration
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
-GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
+GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 GEMINI_REQUEST_TIMEOUT_SECONDS: float = float(os.getenv("GEMINI_REQUEST_TIMEOUT_SECONDS", "30.0"))

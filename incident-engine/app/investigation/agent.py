@@ -165,7 +165,13 @@ class DiagnosticAgent:
                     )
 
                 tool_name = tool_call.tool_name
-                arguments = tool_call.arguments or {}
+                arguments = dict(tool_call.arguments or {})
+
+                # If checking service health or alerts and service_name was omitted, default to affected service
+                if tool_name in ("check_service_health", "check_service_alerts"):
+                    if "service_name" not in arguments and "service" not in arguments:
+                        if context.get("service"):
+                            arguments["service_name"] = context.get("service")
 
                 # Strict security validation before execution
                 try:

@@ -253,7 +253,7 @@ def build_iterative_turn_prompt(
     else:
         turn_instructions += (
             "You may either:\n"
-            "  A) Set action='execute_tool' and provide 'tool_call' with one of the available read-only diagnostic tools.\n"
+            "  A) Set action='execute_tool' and provide 'tool_call' with 'tool_name' and 'arguments' object (e.g. tool_call={'tool_name': 'check_service_health', 'arguments': {'service_name': '" + str(service or "payments-service") + "', 'endpoint': '/health/db'}} or tool_call={'tool_name': 'query_prometheus_metric', 'arguments': {'query': 'payment_failure_rate'}}).\n"
             "  B) If you have sufficient evidence and high confidence, set action='finalize' and supply 'final_investigation'.\n"
         )
 
