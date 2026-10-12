@@ -51,3 +51,23 @@ class InvestigationValidationError(InvestigationError):
     def __init__(self, message: str, flags: Optional[List[str]] = None):
         super().__init__(message)
         self.flags = flags or []
+
+
+class ToolExecutionError(InvestigationError):
+    """Raised when a diagnostic tool execution fails."""
+    pass
+
+
+class DisallowedActionError(InvestigationError):
+    """Raised when an agent requests an action or tool outside the permitted whitelist."""
+    pass
+
+
+class SecurityViolationError(DisallowedActionError):
+    """Raised when an agent attempts shell execution or prohibited remediation commands."""
+    pass
+
+
+class MaxIterationsReachedError(InvestigationError):
+    """Raised when an agent exceeds the maximum allowed diagnostic iterations without concluding."""
+    pass

@@ -31,19 +31,26 @@ def investigate_incident(
     incident_id: str,
     provider: Optional[LLMProvider] = None,
     strict: bool = True,
+    iterative: bool = True,
+    max_turns: int = 4,
+    tool_registry: Optional[Any] = None,
 ) -> InvestigationResult:
     """
     Execute an AI-assisted root-cause investigation for an active or historical incident.
 
-    Steps:
-    1. Retrieve the persisted incident and its observed telemetry evidence via existing context builder.
-    2. Enforce ground-truth isolation structurally.
-    3. Construct a strictly observed prompt containing only observed telemetry facts.
-    4. Invoke configured LLM provider (default: Google Gemini) with structured JSON schema.
-    5. Validate output to guarantee evidence traceability, accurate metric values, and lack of false execution claims.
-    6. Return a comprehensive InvestigationResult.
+    Supported Modes:
+    1. Iterative (Phase 7, Feature 2 - Default):
+       Activates DiagnosticAgent in an autonomous multi-turn reasoning loop.
+       Enables restricted, read-only diagnostic checks (querying Prometheus, inspecting service health),
+       inspects returned observations, revises candidate hypotheses dynamically, and grounds the final
+       diagnosis in both snapshot and newly gathered evidence.
+       Zero remediation authority and zero shell access are strictly enforced.
+
+    2. Single-shot (Phase 7, Feature 1):
+       Directly queries the LLM against the initial fixed evidence snapshot to produce
+       a structured diagnosis with recommended next actions (without tool execution).
     """
-    # 1. Retrieve incident and persisted evidence using existing context builder
+    # 1. Retrieve incident and persisted evidence using context builder (guarantees 404 on missing incident)
     try:
         context = build_rca_investigation_context(incident_id)
     except ValueError as ve:
@@ -51,23 +58,35 @@ def investigate_incident(
     except RCAContextIsolationError as cie:
         raise GroundTruthLeakageError(f"Ground truth isolation violation: {cie}") from cie
 
-    # 2. Initialize provider (defaulting to GeminiProvider)
+    if iterative:
+        from app.investigation.agent import DiagnosticAgent
+        agent = DiagnosticAgent(
+            provider=provider,
+            tool_registry=tool_registry,
+            max_turns=max_turns,
+        )
+        return agent.investigate(incident_id=incident_id, strict=strict, context=context)
+
+    # -------------------------------------------------------------------------
+    # Single-shot investigation path (Phase 7, Feature 1 baseline)
+    # -------------------------------------------------------------------------
+    # Initialize provider (defaulting to GeminiProvider)
     active_provider = provider or GeminiProvider()
 
-    # 3. Build strictly bounded investigation prompt
+    # Build strictly bounded investigation prompt
     prompt = build_investigation_prompt(context)
 
-    # 4. Invoke LLM provider
+    # Invoke LLM provider
     raw_data = active_provider.generate_investigation(
         prompt=prompt,
         system_instruction=SYSTEM_INSTRUCTION,
         response_schema=StructuredInvestigationOutput,
     )
 
-    # 5. Parse and validate output schema
+    # Parse and validate output schema
     structured_output = StructuredInvestigationOutput.model_validate(raw_data)
 
-    # 6. Validate grounded evidence and operational claims
+    # Validate grounded evidence and operational claims
     observed_evidence = context.get("observed_evidence") or []
     validation_summary = validate_investigation_result(
         output=structured_output,
@@ -83,6 +102,11 @@ def investigate_incident(
         incident_id=incident_id,
         investigation=structured_output,
         validation=validation_summary,
+        investigation_mode="single-shot",
+        iterations_count=1,
+        investigation_trace=[],
+        diagnostic_checks_performed=[],
+        newly_gathered_evidence=[],
         provider=active_provider.provider_name,
         model=active_provider.model_name,
         observed_evidence_count=len(observed_evidence),

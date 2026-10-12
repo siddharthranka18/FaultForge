@@ -1,0 +1,110 @@
+import logging
+import uuid
+from typing import Any, Dict, List, Optional
+from datetime import datetime, timezone
+
+from app.clients.prometheus import PrometheusClient
+from app.investigation.models import DiagnosticObservation
+from app.investigation.tools.base import DiagnosticTool
+from app.investigation.exceptions import DisallowedActionError
+
+logger = logging.getLogger("faultforge.incident_engine.investigation.tools.alerts")
+
+
+class CheckServiceAlertsTool(DiagnosticTool):
+    """
+    Restricted read-only tool to inspect active and pending alert conditions for a service.
+    Queries ALERTS metric or alert endpoints in Prometheus.
+    Guarantees read-only inspection; does not resolve, silence, or acknowledge alerts.
+    """
+
+    def __init__(self, client: Optional[PrometheusClient] = None):
+        self._client = client or PrometheusClient()
+
+    @property
+    def name(self) -> str:
+        return "check_service_alerts"
+
+    @property
+    def description(self) -> str:
+        return (
+            "Inspect active firing alerts for a specified service from Prometheus (e.g. ALERTS{service='payments-service'}). "
+            "Returns currently firing alert names, severity, state, and labels."
+        )
+
+    @property
+    def parameters_schema(self) -> Dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "service_name": {
+                    "type": "string",
+                    "description": "The service name to check for active alerts (e.g. 'payments-service')",
+                },
+            },
+            "required": ["service_name"],
+        }
+
+    def execute(self, **kwargs: Any) -> DiagnosticObservation:
+        service_name = kwargs.get("service_name")
+        if not service_name or not isinstance(service_name, str):
+            raise DisallowedActionError("Argument 'service_name' is required and must be a string.")
+
+        clean_service = service_name.strip()
+        evidence_id = f"evi-diag-alrt-{uuid.uuid4().hex[:8]}"
+        promql = f'ALERTS{{service="{clean_service}"}}'
+
+        try:
+            query_result = self._client.query_sync(promql=promql)
+            if query_result.success:
+                firing_alerts = []
+                for s in query_result.results:
+                    firing_alerts.append({
+                        "alertname": s.metric.get("alertname"),
+                        "severity": s.metric.get("severity"),
+                        "alertstate": s.metric.get("alertstate"),
+                        "labels": s.metric,
+                        "value": s.value,
+                    })
+
+                obs_result = {
+                    "service": clean_service,
+                    "query": promql,
+                    "firing_alerts_count": len(firing_alerts),
+                    "alerts": firing_alerts,
+                }
+                observed_value = len(firing_alerts)
+                success = True
+                error_msg = None
+            else:
+                obs_result = {
+                    "service": clean_service,
+                    "query": promql,
+                    "error": query_result.error_message,
+                }
+                observed_value = None
+                success = False
+                error_msg = query_result.error_message
+
+        except Exception as exc:
+            logger.error("Error checking alerts for service '%s': %s", clean_service, exc)
+            obs_result = {
+                "service": clean_service,
+                "error": str(exc),
+            }
+            observed_value = None
+            success = False
+            error_msg = str(exc)
+
+        return DiagnosticObservation(
+            evidence_id=evidence_id,
+            tool_name=self.name,
+            arguments={"service_name": clean_service},
+            success=success,
+            result=obs_result,
+            observed_value=observed_value,
+            metric_name=f"{clean_service}_active_alerts",
+            source="prometheus_alerts",
+            timestamp=datetime.now(timezone.utc),
+            error=error_msg,
+        )

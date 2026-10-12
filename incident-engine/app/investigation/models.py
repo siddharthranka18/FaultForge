@@ -98,6 +98,74 @@ class ValidationSummary(BaseModel):
     fabricated_evidence_count: int = Field(0, description="Count of fabricated or ungrounded evidence references")
 
 
+class DiagnosticToolCall(BaseModel):
+    """Invocation request for a restricted read-only diagnostic check."""
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    tool_name: str = Field(..., description="Name of the permitted diagnostic tool to execute")
+    arguments: Dict[str, Any] = Field(default_factory=dict, description="Arguments passed to the diagnostic tool")
+
+
+class DiagnosticObservation(BaseModel):
+    """Observation resulting from the execution of a restricted diagnostic check."""
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    evidence_id: str = Field(..., description="Unique evidence ID assigned to this diagnostic observation")
+    tool_name: str = Field(..., description="Name of the diagnostic tool executed")
+    arguments: Dict[str, Any] = Field(default_factory=dict, description="Arguments supplied to the tool")
+    success: bool = Field(True, description="True if check completed without error")
+    result: Any = Field(None, description="Raw or structured result payload returned by the check")
+    observed_value: Any = Field(None, description="Extracted numerical or structured observed value")
+    metric_name: Optional[str] = Field(None, description="Target metric or check name")
+    source: str = Field("diagnostic_tool", description="Telemetry or inspection source")
+    timestamp: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc),
+        description="Timestamp when check was executed"
+    )
+    error: Optional[str] = Field(None, description="Error details if check failed")
+
+    def to_evidence_dict(self) -> Dict[str, Any]:
+        """Convert diagnostic observation into standard evidence record format for validation and persistence."""
+        val = self.observed_value if self.observed_value is not None else self.result
+        return {
+            "evidence_id": self.evidence_id,
+            "evidence_type": "diagnostic_check",
+            "source": self.source,
+            "name": self.metric_name or self.tool_name,
+            "value": val,
+            "timestamp": self.timestamp.isoformat(),
+            "metadata": {
+                "tool_name": self.tool_name,
+                "arguments": self.arguments,
+                "success": self.success,
+            },
+            "description": f"Diagnostic check '{self.tool_name}' result: {self.result}",
+        }
+
+
+class InvestigationStep(BaseModel):
+    """Single turn/step in an iterative multi-turn diagnostic investigation trace."""
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    turn: int = Field(..., description="Turn index (1-based)")
+    thought: str = Field(..., description="Reasoning justifying the action or hypothesis evaluation")
+    action: str = Field(..., description="Action taken: 'execute_tool', 'finalize', or 'blocked'")
+    tool_call: Optional[DiagnosticToolCall] = Field(None, description="Tool invocation if a check was requested")
+    observation: Optional[DiagnosticObservation] = Field(None, description="Observation returned by the diagnostic check")
+    revised_hypotheses: List[str] = Field(default_factory=list, description="Updated hypotheses after observing result")
+
+
+class DiagnosticTurnDecision(BaseModel):
+    """Schema for each agent turn: either execute a restricted diagnostic check or finalize diagnosis."""
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    thought: str = Field(..., description="Reasoning about the current evidence and what to test next")
+    action: str = Field(..., description="Must be 'execute_tool' to run a diagnostic check or 'finalize' to complete diagnosis")
+    tool_call: Optional[DiagnosticToolCall] = Field(None, description="Diagnostic tool to execute (required when action is 'execute_tool')")
+    revised_hypotheses: List[str] = Field(default_factory=list, description="Updated hypotheses evaluated based on evidence so far")
+    final_investigation: Optional[StructuredInvestigationOutput] = Field(None, description="Final structured diagnosis (required when action is 'finalize')")
+
+
 class InvestigationResult(BaseModel):
     """Complete investigation response payload returned to callers and API clients."""
     model_config = ConfigDict(extra="allow", populate_by_name=True)
@@ -111,6 +179,20 @@ class InvestigationResult(BaseModel):
     validation: ValidationSummary = Field(
         default_factory=ValidationSummary,
         description="Summary of grounding and evidence validation"
+    )
+    investigation_mode: str = Field("single-shot", description="Investigation mode: 'single-shot' or 'iterative'")
+    iterations_count: int = Field(1, description="Number of iterative diagnostic turns executed")
+    investigation_trace: List[InvestigationStep] = Field(
+        default_factory=list,
+        description="Chronological trace of diagnostic steps and tool observations"
+    )
+    diagnostic_checks_performed: List[str] = Field(
+        default_factory=list,
+        description="List of diagnostic check names executed during investigation"
+    )
+    newly_gathered_evidence: List[SupportingEvidenceItem] = Field(
+        default_factory=list,
+        description="Newly gathered diagnostic evidence items discovered during investigation"
     )
     provider: str = Field("google-gemini", description="LLM provider name")
     model: str = Field("gemini-2.5-flash-lite", description="LLM model identifier")
@@ -129,4 +211,14 @@ class InvestigationRequest(BaseModel):
     strict: bool = Field(
         True,
         description="If True, reject and raise HTTP 422 on fabricated evidence or false execution claims"
+    )
+    iterative: bool = Field(
+        True,
+        description="If True, activate iterative diagnostic agent with restricted read-only tools"
+    )
+    max_turns: int = Field(
+        4,
+        ge=1,
+        le=10,
+        description="Maximum diagnostic turns allowed before requiring final diagnosis"
     )

@@ -1,0 +1,140 @@
+import logging
+import uuid
+from typing import Any, Dict, Optional
+from datetime import datetime, timezone
+
+from app.clients.prometheus import PrometheusClient
+from app.investigation.models import DiagnosticObservation
+from app.investigation.tools.base import DiagnosticTool
+from app.investigation.exceptions import DisallowedActionError
+
+logger = logging.getLogger("faultforge.incident_engine.investigation.tools.prometheus")
+
+# Prohibited patterns in PromQL that could indicate attempted abuse or non-standard queries
+PROHIBITED_QUERY_PATTERNS = [
+    ";", "--", "/*", "*/", "exec", "eval", "system", "import", "__", "delete", "drop"
+]
+
+
+class QueryPrometheusTool(DiagnosticTool):
+    """
+    Restricted read-only tool to query Prometheus metrics.
+    Executes instant vector or scalar PromQL queries against Prometheus /api/v1/query.
+    Guarantees read-only operation; never invokes administrative or mutating endpoints.
+    """
+
+    def __init__(self, client: Optional[PrometheusClient] = None):
+        self._client = client or PrometheusClient()
+
+    @property
+    def name(self) -> str:
+        return "query_prometheus_metric"
+
+    @property
+    def description(self) -> str:
+        return (
+            "Execute a safe, read-only PromQL query against Prometheus to retrieve current metric values, "
+            "rates, or failure counts (e.g. 'rate(payment_failures_total[1m])' or 'payment_latency_p99'). "
+            "Returns status, evaluated value, series count, and timestamp."
+        )
+
+    @property
+    def parameters_schema(self) -> Dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "The PromQL metric query expression to evaluate (e.g. 'payment_failure_rate')",
+                },
+                "time": {
+                    "type": "string",
+                    "description": "Optional evaluation timestamp (ISO 8601 or unix timestamp)",
+                },
+            },
+            "required": ["query"],
+        }
+
+    def execute(self, **kwargs: Any) -> DiagnosticObservation:
+        query = kwargs.get("query")
+        if not query or not isinstance(query, str):
+            raise DisallowedActionError("Argument 'query' is required and must be a non-empty string.")
+
+        clean_query = query.strip()
+        lower_query = clean_query.lower()
+
+        # Security check: disallow suspicious script/injection tokens
+        for pattern in PROHIBITED_QUERY_PATTERNS:
+            if pattern in lower_query:
+                raise DisallowedActionError(
+                    f"PromQL query contains disallowed token '{pattern}': '{clean_query}'"
+                )
+
+        eval_time = kwargs.get("time")
+        evidence_id = f"evi-diag-prom-{uuid.uuid4().hex[:8]}"
+
+        try:
+            query_result = self._client.query_sync(promql=clean_query, time=eval_time)
+
+            if query_result.success and query_result.has_data:
+                first_val = query_result.first_value
+                series_data = [
+                    {"metric": s.metric, "value": s.value, "timestamp": s.timestamp}
+                    for s in query_result.results
+                ]
+                obs_result = {
+                    "status": "success",
+                    "query": clean_query,
+                    "series_count": query_result.series_count,
+                    "first_value": first_val,
+                    "series": series_data[:5],  # Cap output to top 5 series to keep context concise
+                }
+                observed_value = first_val
+                success = True
+                error_msg = None
+            elif query_result.success:
+                # Query was valid but returned zero active series
+                obs_result = {
+                    "status": "empty",
+                    "query": clean_query,
+                    "series_count": 0,
+                    "first_value": None,
+                    "series": [],
+                    "message": "Query executed successfully but returned zero metric samples",
+                }
+                observed_value = 0.0
+                success = True
+                error_msg = None
+            else:
+                obs_result = {
+                    "status": "query_failed",
+                    "query": clean_query,
+                    "error": query_result.error_message,
+                }
+                observed_value = None
+                success = False
+                error_msg = query_result.error_message
+
+        except Exception as exc:
+            logger.error("Prometheus diagnostic tool execution error for '%s': %s", clean_query, exc)
+            obs_result = {
+                "status": "error",
+                "query": clean_query,
+                "error": str(exc),
+            }
+            observed_value = None
+            success = False
+            error_msg = str(exc)
+
+        return DiagnosticObservation(
+            evidence_id=evidence_id,
+            tool_name=self.name,
+            arguments={"query": clean_query, "time": eval_time},
+            success=success,
+            result=obs_result,
+            observed_value=observed_value,
+            metric_name=clean_query,
+            source="prometheus",
+            timestamp=datetime.now(timezone.utc),
+            error=error_msg,
+        )

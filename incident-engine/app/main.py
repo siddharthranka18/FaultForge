@@ -28,6 +28,9 @@ from app.investigation import (
     InvestigationValidationError,
     GroundTruthLeakageError,
     InvestigationError,
+    SecurityViolationError,
+    DisallowedActionError,
+    ToolExecutionError,
 )
 
 @asynccontextmanager
@@ -189,20 +192,43 @@ def collect_incident_evidence_endpoint(incident_id: str):
 def investigate_incident_endpoint(
     incident_id: str,
     strict: bool = True,
+    iterative: bool = True,
+    max_turns: int = 4,
 ):
     """
-    Trigger an AI-assisted root cause investigation for an incident using Google Gemini.
-    - Retrieves persisted incident metadata and observed telemetry evidence.
+    Trigger an AI-assisted root cause investigation for an incident.
+    - If iterative=True (default, Feature 2): Activates DiagnosticAgent with restricted read-only diagnostic tools.
+    - If iterative=False (Feature 1 baseline): Executes single-shot diagnosis over fixed snapshot.
     - Enforces ground-truth isolation structurally.
-    - Solicits a validated, structured root-cause analysis.
+    - Enforces strict security boundaries (zero remediation authority, zero shell access).
     - Validates evidence references, metric values, and diagnostic recommendations.
     """
     try:
-        return investigate_incident(incident_id=incident_id, strict=strict)
+        return investigate_incident(
+            incident_id=incident_id,
+            strict=strict,
+            iterative=iterative,
+            max_turns=max_turns,
+        )
     except IncidentNotFoundError as err:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(err),
+        )
+    except SecurityViolationError as err:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Security Violation: {err}",
+        )
+    except DisallowedActionError as err:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Disallowed Action: {err}",
+        )
+    except ToolExecutionError as err:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Diagnostic Tool Execution Error: {err}",
         )
     except ProviderAuthenticationError as err:
         raise HTTPException(
