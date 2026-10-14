@@ -53,6 +53,9 @@ from app.investigation.validator import (
 from app.investigation.agent import (
     DiagnosticAgent,
 )
+from app.investigation.graph_state import (
+    InvestigationGraphState,
+)
 from app.investigation.service import (
     investigate_incident,
 )
@@ -106,5 +109,6 @@ __all__ = [
     "is_value_consistent",
     # Agent & Service
     "DiagnosticAgent",
+    "InvestigationGraphState",
     "investigate_incident",
 ]

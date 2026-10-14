@@ -2,6 +2,8 @@ import logging
 from typing import Any, Dict, List, Optional
 from datetime import datetime, timezone
 
+from langgraph.graph import StateGraph, END
+
 from app.evaluation.context_builder import (
     build_rca_investigation_context,
     RCAContextIsolationError,
@@ -14,6 +16,7 @@ from app.investigation.exceptions import (
     SecurityViolationError,
     ToolExecutionError,
 )
+from app.investigation.graph_state import InvestigationGraphState
 from app.investigation.models import (
     InvestigationResult,
     StructuredInvestigationOutput,
@@ -47,6 +50,10 @@ class DiagnosticAgent:
     3. Enforces strict safety guardrails (ZERO remediation authority, ZERO unrestricted shell access).
     4. Inspects live diagnostic observations and dynamically updates/revises candidate hypotheses.
     5. Delivers a final Root Cause Analysis grounded in both initial and newly discovered evidence.
+
+    Orchestration is handled by a compiled LangGraph StateGraph with explicit nodes
+    and conditional routing for investigation, tool execution, observation recording,
+    and finalization.
     """
 
     def __init__(
@@ -60,6 +67,7 @@ class DiagnosticAgent:
         self._tool_registry = tool_registry
         self._max_turns = max(1, min(max_turns, 10))
         self._persist_evidence = persist_evidence
+        self._graph = self._build_graph()
 
     @property
     def provider(self) -> LLMProvider:
@@ -77,6 +85,320 @@ class DiagnosticAgent:
     def max_turns(self) -> int:
         return self._max_turns
 
+    # -------------------------------------------------------------------------
+    # LangGraph node functions
+    # -------------------------------------------------------------------------
+
+    def _investigate_node(self, state: InvestigationGraphState) -> dict:
+        """
+        Ask the LLM provider to choose the next diagnostic action or finalize.
+        Sets current_decision in state and increments the turn counter.
+        """
+        current_turn = state["current_turn"]
+        max_turns = state["max_turns"]
+        context = state["context"]
+        trace = state["trace"]
+        accumulated_evidence = state["accumulated_evidence"]
+        available_tools_spec = state["available_tools_spec"]
+
+        turn_prompt = build_iterative_turn_prompt(
+            context=context,
+            trace=trace,
+            available_tools=available_tools_spec,
+            current_turn=current_turn,
+            max_turns=max_turns,
+            accumulated_evidence=accumulated_evidence,
+        )
+
+        active_provider = self.provider
+        raw_decision = active_provider.generate_investigation(
+            prompt=turn_prompt,
+            system_instruction=AGENT_SYSTEM_INSTRUCTION,
+            response_schema=DiagnosticTurnDecision,
+        )
+
+        # Handle providers returning a direct final StructuredInvestigationOutput
+        if isinstance(raw_decision, dict) and "suspected_root_cause" in raw_decision and "action" not in raw_decision:
+            final_output = StructuredInvestigationOutput.model_validate(raw_decision)
+            finalize_step = InvestigationStep(
+                turn=current_turn,
+                thought="Direct investigation diagnosis provided by model.",
+                action="finalize",
+                tool_call=None,
+                observation=None,
+                revised_hypotheses=final_output.alternative_hypotheses,
+            )
+            new_trace = list(trace) + [finalize_step]
+            return {
+                "final_output": final_output,
+                "trace": new_trace,
+                "current_decision": None,
+                "terminated": True,
+            }
+
+        decision = DiagnosticTurnDecision.model_validate(raw_decision)
+
+        updates: dict = {"current_decision": decision}
+
+        if decision.revised_hypotheses:
+            updates["current_revised_hypotheses"] = decision.revised_hypotheses
+
+        return updates
+
+    def _execute_tool_node(self, state: InvestigationGraphState) -> dict:
+        """
+        Validate and execute a tool from the restricted DiagnosticToolRegistry.
+        Records the observation and updates accumulated evidence.
+        """
+        decision = state["current_decision"]
+        current_turn = state["current_turn"]
+        context = state["context"]
+        trace = list(state["trace"])
+        accumulated_evidence = list(state["accumulated_evidence"])
+        diagnostic_checks_performed = list(state["diagnostic_checks_performed"])
+        newly_gathered_evidence = list(state["newly_gathered_evidence"])
+        strict = state["strict"]
+        incident_id = state["incident_id"]
+        tool_registry = self.tool_registry
+
+        tool_call = decision.tool_call
+        if not tool_call:
+            raise DisallowedActionError(
+                f"Turn {current_turn}: Agent chose action 'execute_tool' but did not supply 'tool_call'."
+            )
+
+        tool_name = tool_call.tool_name
+        arguments = dict(tool_call.arguments or {})
+
+        # Default service_name for health/alerts tools
+        if tool_name in ("check_service_health", "check_service_alerts"):
+            if "service_name" not in arguments and "service" not in arguments:
+                if context.get("service"):
+                    arguments["service_name"] = context.get("service")
+
+        # Strict security validation before execution
+        try:
+            tool_registry.validate_action_safety(tool_name)
+        except (SecurityViolationError, DisallowedActionError) as sec_err:
+            logger.warning("Turn %d: Blocked unsafe action '%s': %s", current_turn, tool_name, sec_err)
+            blocked_step = InvestigationStep(
+                turn=current_turn,
+                thought=decision.thought,
+                action="blocked",
+                tool_call=tool_call,
+                observation=None,
+                revised_hypotheses=decision.revised_hypotheses,
+            )
+            new_trace = trace + [blocked_step]
+            if strict:
+                raise sec_err
+            # In non-strict mode, record blocked step and advance turn
+            return {
+                "trace": new_trace,
+                "current_decision": None,
+                "current_observation": None,
+                "current_turn": current_turn + 1,
+            }
+
+        # Execute the permitted read-only diagnostic check
+        obs = tool_registry.execute(tool_name, arguments)
+        diagnostic_checks_performed.append(obs.tool_name)
+
+        # Convert observation to evidence record and add to accumulated evidence pool
+        obs_dict = obs.to_evidence_dict()
+        accumulated_evidence.append(obs_dict)
+
+        newly_gathered_evidence.append(
+            SupportingEvidenceItem(
+                evidence_id=obs.evidence_id,
+                observed_value=obs.observed_value if obs.observed_value is not None else obs.result,
+                reasoning=f"Diagnostic check '{obs.tool_name}' result: {obs.result}",
+            )
+        )
+
+        # Persist to database if repository is operational
+        if self._persist_evidence:
+            self._persist_observation_to_db(incident_id, obs)
+
+        step = InvestigationStep(
+            turn=current_turn,
+            thought=decision.thought,
+            action="execute_tool",
+            tool_call=tool_call,
+            observation=obs,
+            revised_hypotheses=decision.revised_hypotheses,
+        )
+        new_trace = trace + [step]
+
+        return {
+            "trace": new_trace,
+            "accumulated_evidence": accumulated_evidence,
+            "diagnostic_checks_performed": diagnostic_checks_performed,
+            "newly_gathered_evidence": newly_gathered_evidence,
+            "current_observation": obs,
+            "current_decision": None,
+            "current_turn": current_turn + 1,
+        }
+
+    def _finalize_node(self, state: InvestigationGraphState) -> dict:
+        """
+        Record the finalization step and set the final investigation output.
+        """
+        decision = state["current_decision"]
+        current_turn = state["current_turn"]
+        trace = list(state["trace"])
+
+        if not decision.final_investigation:
+            raise InvestigationError(
+                f"Turn {current_turn}: Agent selected action 'finalize' but did not supply 'final_investigation'."
+            )
+
+        final_output = decision.final_investigation
+
+        finalize_step = InvestigationStep(
+            turn=current_turn,
+            thought=decision.thought,
+            action="finalize",
+            tool_call=None,
+            observation=None,
+            revised_hypotheses=decision.revised_hypotheses,
+        )
+        new_trace = trace + [finalize_step]
+
+        return {
+            "final_output": final_output,
+            "trace": new_trace,
+            "current_decision": None,
+            "terminated": True,
+        }
+
+    def _force_finalize_node(self, state: InvestigationGraphState) -> dict:
+        """
+        Forced synthesis when max turns are exhausted without explicit finalization.
+        Queries the provider one more time with no tools available, requesting a final diagnosis.
+        """
+        context = state["context"]
+        trace = state["trace"]
+        accumulated_evidence = state["accumulated_evidence"]
+        max_turns = state["max_turns"]
+
+        logger.info("Max turns (%d) reached without explicit finalization; forcing final synthesis.", max_turns)
+
+        synthesis_prompt = build_iterative_turn_prompt(
+            context=context,
+            trace=trace,
+            available_tools=[],
+            current_turn=max_turns,
+            max_turns=max_turns,
+            accumulated_evidence=accumulated_evidence,
+        )
+
+        active_provider = self.provider
+        raw_output = active_provider.generate_investigation(
+            prompt=synthesis_prompt,
+            system_instruction=SYSTEM_INSTRUCTION,
+            response_schema=StructuredInvestigationOutput,
+        )
+        if isinstance(raw_output, dict) and "final_investigation" in raw_output and raw_output["final_investigation"] is not None:
+            raw_output = raw_output["final_investigation"]
+        final_output = StructuredInvestigationOutput.model_validate(raw_output)
+
+        return {
+            "final_output": final_output,
+            "terminated": True,
+        }
+
+    # -------------------------------------------------------------------------
+    # Conditional routing
+    # -------------------------------------------------------------------------
+
+    def _route_after_investigate(self, state: InvestigationGraphState) -> str:
+        """Route after the investigate node based on the decision action."""
+        # If investigate node already set terminated (direct final output)
+        if state.get("terminated"):
+            return END
+
+        decision = state.get("current_decision")
+        if decision is None:
+            # Should not happen in normal flow; treat as error → force finalize
+            return "force_finalize"
+
+        if decision.action == "finalize":
+            return "finalize"
+        elif decision.action == "execute_tool":
+            return "execute_tool"
+        else:
+            raise DisallowedActionError(
+                f"Turn {state['current_turn']}: Invalid action '{decision.action}'. "
+                f"Permitted actions: 'execute_tool', 'finalize'."
+            )
+
+    def _route_after_execute_tool(self, state: InvestigationGraphState) -> str:
+        """Route after tool execution: continue investigating or force-finalize."""
+        if state["current_turn"] > state["max_turns"]:
+            # Turn limit exceeded after tool execution
+            if state.get("final_output") is not None:
+                return END
+            return "force_finalize"
+        return "investigate"
+
+    # -------------------------------------------------------------------------
+    # Graph construction
+    # -------------------------------------------------------------------------
+
+    def _build_graph(self) -> Any:
+        """
+        Construct and compile the LangGraph StateGraph for iterative investigation.
+
+        Graph topology:
+            investigate → (conditional) → execute_tool | finalize | force_finalize | END
+            execute_tool → (conditional) → investigate | force_finalize | END
+            finalize → END
+            force_finalize → END
+        """
+        graph = StateGraph(InvestigationGraphState)
+
+        # Add nodes
+        graph.add_node("investigate", self._investigate_node)
+        graph.add_node("execute_tool", self._execute_tool_node)
+        graph.add_node("finalize", self._finalize_node)
+        graph.add_node("force_finalize", self._force_finalize_node)
+
+        # Set entry point
+        graph.set_entry_point("investigate")
+
+        # Add conditional edges
+        graph.add_conditional_edges(
+            "investigate",
+            self._route_after_investigate,
+            {
+                "execute_tool": "execute_tool",
+                "finalize": "finalize",
+                "force_finalize": "force_finalize",
+                END: END,
+            },
+        )
+
+        graph.add_conditional_edges(
+            "execute_tool",
+            self._route_after_execute_tool,
+            {
+                "investigate": "investigate",
+                "force_finalize": "force_finalize",
+                END: END,
+            },
+        )
+
+        # Terminal edges
+        graph.add_edge("finalize", END)
+        graph.add_edge("force_finalize", END)
+
+        return graph.compile()
+
+    # -------------------------------------------------------------------------
+    # Public interface
+    # -------------------------------------------------------------------------
+
     def investigate(
         self,
         incident_id: str,
@@ -85,6 +407,7 @@ class DiagnosticAgent:
     ) -> InvestigationResult:
         """
         Execute an iterative diagnostic investigation for an incident.
+        Orchestrated by a compiled LangGraph StateGraph.
         """
         # Step 1: Load incident and initial evidence context with structural isolation
         if context is None:
@@ -101,173 +424,49 @@ class DiagnosticAgent:
             except Exception as exc:
                 raise GroundTruthLeakageError(f"Ground truth isolation violation: {exc}") from exc
 
-        # Step 2: Initialize provider and investigation state
-        active_provider = self.provider
-        tool_registry = self.tool_registry
-
+        # Step 2: Prepare initial graph state
         initial_evidence = list(context.get("observed_evidence") or [])
-        accumulated_evidence: List[Dict[str, Any]] = list(initial_evidence)
-        trace: List[InvestigationStep] = []
-        diagnostic_checks_performed: List[str] = []
-        newly_gathered_evidence: List[SupportingEvidenceItem] = []
-        final_output: Optional[StructuredInvestigationOutput] = None
-        current_revised_hypotheses: List[str] = []
-
+        tool_registry = self.tool_registry
         available_tools_spec = tool_registry.get_tools_spec()
 
-        # Step 3: Multi-turn iterative loop
-        for turn in range(1, self._max_turns + 1):
-            is_last_turn = (turn >= self._max_turns)
+        initial_state: InvestigationGraphState = {
+            "incident_id": incident_id,
+            "context": context,
+            "strict": strict,
+            "current_turn": 1,
+            "max_turns": self._max_turns,
+            "accumulated_evidence": list(initial_evidence),
+            "trace": [],
+            "diagnostic_checks_performed": [],
+            "newly_gathered_evidence": [],
+            "current_revised_hypotheses": [],
+            "available_tools_spec": available_tools_spec,
+            "current_decision": None,
+            "current_observation": None,
+            "final_output": None,
+            "error": None,
+            "terminated": False,
+        }
 
-            # Build prompt for current turn
-            turn_prompt = build_iterative_turn_prompt(
-                context=context,
-                trace=trace,
-                available_tools=available_tools_spec,
-                current_turn=turn,
-                max_turns=self._max_turns,
-                accumulated_evidence=accumulated_evidence,
-            )
+        # Step 3: Execute the compiled LangGraph
+        final_state = self._graph.invoke(initial_state)
 
-            # Query LLM provider for turn decision
-            raw_decision = active_provider.generate_investigation(
-                prompt=turn_prompt,
-                system_instruction=AGENT_SYSTEM_INSTRUCTION,
-                response_schema=DiagnosticTurnDecision,
-            )
+        # Step 4: Extract results from final graph state
+        final_output = final_state.get("final_output")
+        trace = final_state.get("trace", [])
+        accumulated_evidence = final_state.get("accumulated_evidence", [])
+        diagnostic_checks_performed = final_state.get("diagnostic_checks_performed", [])
+        newly_gathered_evidence = final_state.get("newly_gathered_evidence", [])
 
-            # Gracefully handle providers returning a direct final StructuredInvestigationOutput
-            if isinstance(raw_decision, dict) and "suspected_root_cause" in raw_decision and "action" not in raw_decision:
-                final_output = StructuredInvestigationOutput.model_validate(raw_decision)
-                finalize_step = InvestigationStep(
-                    turn=turn,
-                    thought="Direct investigation diagnosis provided by model.",
-                    action="finalize",
-                    tool_call=None,
-                    observation=None,
-                    revised_hypotheses=final_output.alternative_hypotheses,
-                )
-                trace.append(finalize_step)
-                break
-
-            decision = DiagnosticTurnDecision.model_validate(raw_decision)
-
-            if decision.revised_hypotheses:
-                current_revised_hypotheses = decision.revised_hypotheses
-
-            # Handle Decision
-            if decision.action == "execute_tool":
-                # Check for tool call
-                tool_call = decision.tool_call
-                if not tool_call:
-                    raise DisallowedActionError(
-                        f"Turn {turn}: Agent chose action 'execute_tool' but did not supply 'tool_call'."
-                    )
-
-                tool_name = tool_call.tool_name
-                arguments = dict(tool_call.arguments or {})
-
-                # If checking service health or alerts and service_name was omitted, default to affected service
-                if tool_name in ("check_service_health", "check_service_alerts"):
-                    if "service_name" not in arguments and "service" not in arguments:
-                        if context.get("service"):
-                            arguments["service_name"] = context.get("service")
-
-                # Strict security validation before execution
-                try:
-                    tool_registry.validate_action_safety(tool_name)
-                except (SecurityViolationError, DisallowedActionError) as sec_err:
-                    logger.warning("Turn %d: Blocked unsafe action '%s': %s", turn, tool_name, sec_err)
-                    # Record blocked step in trace
-                    blocked_step = InvestigationStep(
-                        turn=turn,
-                        thought=decision.thought,
-                        action="blocked",
-                        tool_call=tool_call,
-                        observation=None,
-                        revised_hypotheses=decision.revised_hypotheses,
-                    )
-                    trace.append(blocked_step)
-                    if strict:
-                        raise sec_err
-                    continue
-
-                # Execute the permitted read-only diagnostic check
-                obs = tool_registry.execute(tool_name, arguments)
-                diagnostic_checks_performed.append(obs.tool_name)
-
-                # Convert observation to evidence record and add to accumulated evidence pool
-                obs_dict = obs.to_evidence_dict()
-                accumulated_evidence.append(obs_dict)
-
-                newly_gathered_evidence.append(
-                    SupportingEvidenceItem(
-                        evidence_id=obs.evidence_id,
-                        observed_value=obs.observed_value if obs.observed_value is not None else obs.result,
-                        reasoning=f"Diagnostic check '{obs.tool_name}' result: {obs.result}",
-                    )
-                )
-
-                # Persist to database if repository is operational
-                if self._persist_evidence:
-                    self._persist_observation_to_db(incident_id, obs)
-
-                step = InvestigationStep(
-                    turn=turn,
-                    thought=decision.thought,
-                    action="execute_tool",
-                    tool_call=tool_call,
-                    observation=obs,
-                    revised_hypotheses=decision.revised_hypotheses,
-                )
-                trace.append(step)
-
-                # If this was the last allowed turn and tool was executed, next loop iteration will force finalization
-                continue
-
-            elif decision.action == "finalize":
-                if not decision.final_investigation:
-                    raise InvestigationError(
-                        f"Turn {turn}: Agent selected action 'finalize' but did not supply 'final_investigation'."
-                    )
-
-                final_output = decision.final_investigation
-
-                finalize_step = InvestigationStep(
-                    turn=turn,
-                    thought=decision.thought,
-                    action="finalize",
-                    tool_call=None,
-                    observation=None,
-                    revised_hypotheses=decision.revised_hypotheses,
-                )
-                trace.append(finalize_step)
-                break
-
-            else:
-                raise DisallowedActionError(
-                    f"Turn {turn}: Invalid action '{decision.action}'. Permitted actions: 'execute_tool', 'finalize'."
-                )
-
-        # Step 4: If max turns reached without finalization, perform final forced synthesis turn
+        # If somehow no output was produced (should not happen with force_finalize),
+        # raise a clear error
         if final_output is None:
-            logger.info("Max turns (%d) reached without explicit finalization; forcing final synthesis.", self._max_turns)
-            synthesis_prompt = build_iterative_turn_prompt(
-                context=context,
-                trace=trace,
-                available_tools=[],
-                current_turn=self._max_turns,
-                max_turns=self._max_turns,
-                accumulated_evidence=accumulated_evidence,
+            raise InvestigationError(
+                "LangGraph investigation completed without producing a final diagnosis."
             )
-            raw_output = active_provider.generate_investigation(
-                prompt=synthesis_prompt,
-                system_instruction=SYSTEM_INSTRUCTION,
-                response_schema=StructuredInvestigationOutput,
-            )
-            final_output = StructuredInvestigationOutput.model_validate(raw_output)
 
         # Step 5: Validate final diagnosis against the combined accumulated evidence pool
+        active_provider = self.provider
         validation_summary = validate_investigation_result(
             output=final_output,
             supplied_evidence=accumulated_evidence,
