@@ -4,3 +4,6 @@ psycopg[binary]
 python-dotenv
 httpx
 pydantic
+prometheus-client
+prometheus-fastapi-instrumentator
+
