@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import httpx
 
 from app.investigation.models import DiagnosticObservation
-from app.investigation.tools.base import DiagnosticTool
+from app.investigation.tools.base import DiagnosticTool, sanitize_tool_error
 from app.investigation.exceptions import DisallowedActionError
 
 logger = logging.getLogger("faultforge.incident_engine.investigation.tools.health")
@@ -51,7 +51,8 @@ class CheckServiceHealthTool(DiagnosticTool):
         return (
             "Check the operational health and dependency status of a microservice via read-only HTTP GET. "
             "Supported services: 'payments-service', 'orders-service', 'notification-service', 'incident-engine', 'api-gateway'. "
-            "Supported endpoints: '/health' (general liveness) or '/health/db' (database connectivity check). "
+            "Supported endpoints: '/health' (general process liveness) or '/health/db' (database connectivity check). "
+            "Select '/health/db' when database connectivity, pool exhaustion, or database degradation is an unresolved hypothesis. "
             "Returns HTTP status code, latency, and service response payload."
         )
 
@@ -62,11 +63,12 @@ class CheckServiceHealthTool(DiagnosticTool):
             "properties": {
                 "service_name": {
                     "type": "string",
-                    "description": "Name of the target microservice (e.g. 'payments-service')",
+                    "description": "Name of the target microservice (e.g. 'payments-service', 'orders-service')",
                 },
                 "endpoint": {
                     "type": "string",
-                    "description": "Health endpoint to check (default: '/health', or '/health/db')",
+                    "description": "Health endpoint to check. Use '/health' for general process liveness or '/health/db' for database connectivity check.",
+                    "enum": ["/health", "/health/db", "/health/ready", "/health/live"],
                     "default": "/health",
                 },
             },
@@ -123,6 +125,7 @@ class CheckServiceHealthTool(DiagnosticTool):
 
                 is_ok = 200 <= resp.status_code < 300
                 obs_result = {
+                    "status": "healthy" if is_ok else "unhealthy",
                     "service": clean_service,
                     "endpoint": endpoint,
                     "target_url": target_url,
@@ -141,22 +144,25 @@ class CheckServiceHealthTool(DiagnosticTool):
 
         except (httpx.ConnectError, httpx.ConnectTimeout) as conn_err:
             latency_ms = round((time.time() - start_time) * 1000, 2)
+            safe_err = sanitize_tool_error(conn_err)
             obs_result = {
+                "status": "unavailable",
                 "service": clean_service,
                 "endpoint": endpoint,
                 "target_url": target_url,
                 "status_code": None,
                 "latency_ms": latency_ms,
                 "is_healthy": False,
-                "error": f"Connection failed or service unreachable: {conn_err}",
+                "error": f"Connection failed or service unreachable: {safe_err}",
             }
             observed_value = {"status": "unreachable", "error": "connection_refused"}
             success = False
-            error_msg = f"Service unreachable: {conn_err}"
+            error_msg = f"Service unreachable: {safe_err}"
 
         except httpx.ReadTimeout as timeout_err:
             latency_ms = round((time.time() - start_time) * 1000, 2)
             obs_result = {
+                "status": "timeout",
                 "service": clean_service,
                 "endpoint": endpoint,
                 "target_url": target_url,
@@ -170,16 +176,18 @@ class CheckServiceHealthTool(DiagnosticTool):
             error_msg = f"Timed out after {self._timeout_seconds}s"
 
         except Exception as exc:
+            safe_err = sanitize_tool_error(exc)
             obs_result = {
+                "status": "error",
                 "service": clean_service,
                 "endpoint": endpoint,
                 "target_url": target_url,
                 "is_healthy": False,
-                "error": str(exc),
+                "error": safe_err,
             }
-            observed_value = {"status": "error", "error": str(exc)}
+            observed_value = {"status": "error", "error": safe_err}
             success = False
-            error_msg = str(exc)
+            error_msg = safe_err
 
         return DiagnosticObservation(
             evidence_id=evidence_id,

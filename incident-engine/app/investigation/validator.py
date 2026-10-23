@@ -117,11 +117,48 @@ def validate_investigation_result(
             )
             break
 
-    # 6. Check for unjustified confidence without evidence
+    # 6. Check for failed checks cited as supporting evidence
+    for eid in cited_ids:
+        if eid in evidence_map:
+            actual_record = evidence_map[eid]
+            if actual_record.get("metadata", {}).get("success") is False:
+                flags.append(
+                    f"FAILED_CHECK_AS_SUPPORTING_EVIDENCE: Evidence ID '{eid}' is from a failed diagnostic check and cannot be cited as corroborating evidence for a root cause"
+                )
+
+    # 7. Check for unjustified confidence without evidence or with insufficient/failed evidence
     if not supplied_evidence and output.confidence == ConfidenceLevel.HIGH:
         flags.append(
             "UNJUSTIFIED_HIGH_CONFIDENCE: Confidence is rated HIGH despite zero observed telemetry evidence"
         )
+    elif evidence_map and all(item.get("metadata", {}).get("success") is False for item in evidence_map.values()) and output.confidence == ConfidenceLevel.HIGH:
+        flags.append(
+            "UNJUSTIFIED_HIGH_CONFIDENCE: Confidence is rated HIGH despite all diagnostic checks failing or returning unavailable evidence"
+        )
+    elif output.confidence == ConfidenceLevel.HIGH:
+        db_keywords = ["database", "postgres", "postgresql"]
+        root_cause_lower = output.suspected_root_cause.lower()
+        if any(kw in root_cause_lower for kw in db_keywords):
+            # Check if cited evidence is solely latency metrics
+            cited_records = [evidence_map[eid] for eid in cited_ids if eid in evidence_map]
+            is_only_latency = bool(cited_records) and all(
+                "latency" in str(rec.get("name", "")).lower()
+                or "latency" in str(rec.get("description", "")).lower()
+                for rec in cited_records
+            )
+            # Verify if any cited evidence directly corroborates database state
+            has_db_corroboration = any(
+                "/health/db" in str(rec.get("metadata", {}).get("arguments", {}).get("endpoint", "")).lower()
+                or "/health/db" in str(rec.get("description", "")).lower()
+                or any(k in str(rec.get("name", "")).lower() for k in ("db", "database", "postgres"))
+                or any(k in str(rec.get("description", "")).lower() for k in ("db", "database", "postgres"))
+                for rec in cited_records
+            )
+
+            if is_only_latency and not has_db_corroboration:
+                flags.append(
+                    "UNJUSTIFIED_HIGH_CONFIDENCE: High latency alone does not establish a database root cause with HIGH confidence without direct database corroboration"
+                )
 
     summary = ValidationSummary(
         is_valid=len(flags) == 0,

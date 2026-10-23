@@ -127,6 +127,11 @@ class DiagnosticObservation(BaseModel):
     def to_evidence_dict(self) -> Dict[str, Any]:
         """Convert diagnostic observation into standard evidence record format for validation and persistence."""
         val = self.observed_value if self.observed_value is not None else self.result
+        desc = (
+            f"Diagnostic check '{self.tool_name}' result: {self.result}"
+            if self.success
+            else f"Diagnostic check '{self.tool_name}' failed or unavailable: {self.error or self.result}"
+        )
         return {
             "evidence_id": self.evidence_id,
             "evidence_type": "diagnostic_check",
@@ -138,8 +143,9 @@ class DiagnosticObservation(BaseModel):
                 "tool_name": self.tool_name,
                 "arguments": self.arguments,
                 "success": self.success,
+                "error": self.error,
             },
-            "description": f"Diagnostic check '{self.tool_name}' result: {self.result}",
+            "description": desc,
         }
 
 

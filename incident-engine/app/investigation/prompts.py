@@ -22,8 +22,9 @@ SYSTEM_INSTRUCTION = (
     "4. NO EXECUTION CLAIMS: You are an autonomous investigator providing diagnostic recommendations. "
     "You MUST NOT claim that you have executed actions, restarted services, applied patches, or modified configurations. "
     "State actions as recommendations (e.g. 'Inspect Postgres active connection count with pg_stat_activity', NOT 'I restarted the service').\n"
-    "5. HONEST UNCERTAINTY: If the available evidence is incomplete or insufficient, explicitly list the missing data in 'missing_evidence' "
-    "and adjust your confidence level (LOW or MEDIUM) with a transparent justification.\n"
+    "5. HONEST UNCERTAINTY & CALIBRATED CONFIDENCE: If the available evidence is incomplete, scarce, or key telemetry checks were unavailable/failed, "
+    "explicitly list the missing data in 'missing_evidence' and calibrate your confidence level (LOW or MEDIUM) with a transparent justification. "
+    "High request latency alone does NOT prove a database root cause with HIGH confidence without direct component corroboration.\n"
     "6. FORMAT: Respond with structured JSON matching the requested schema."
 )
 
@@ -124,16 +125,32 @@ AGENT_SYSTEM_INSTRUCTION = (
     "Remediation is outside your authorization and will be strictly blocked.\n"
     "3. ZERO SHELL ACCESS: You do NOT have shell or command execution access (e.g. bash, sh, powershell, exec). "
     "Any attempt to invoke shell commands is a critical security violation.\n"
-    "4. ITERATIVE REASONING & HYPOTHESIS REVISION:\n"
-    "   - In each turn, analyze currently accumulated evidence.\n"
-    "   - If uncertainty remains or key telemetry is missing, perform a restricted diagnostic check (action='execute_tool') "
-    "to gather corroborating or falsifying evidence.\n"
-    "   - Inspect previous diagnostic results and update/revise your hypotheses in 'revised_hypotheses'.\n"
-    "   - When confident or when maximum turns are reached, finalize your investigation (action='finalize') with a complete 'final_investigation'.\n"
-    "5. FACT GROUNDING: In your final RCA, all claims and supporting evidence IDs MUST reference either the initial incident evidence "
-    "or the diagnostic tool observations gathered during this investigation, citing their exact observed values.\n"
-    "6. HONEST UNCERTAINTY: If telemetry is missing or conflicting, state it transparently in 'missing_evidence' and adjust confidence accordingly.\n"
-    "7. FORMAT: Respond with structured JSON matching the requested DiagnosticTurnDecision schema."
+    "4. EVIDENCE-DRIVEN DIAGNOSTIC TOOL SELECTION & COMPETING HYPOTHESES:\n"
+    "   - Maintain explicit competing hypotheses in 'revised_hypotheses' whenever available evidence does not uniquely establish a root cause.\n"
+    "   - In your 'thought', identify which specific observation would best distinguish between those competing hypotheses, "
+    "and choose the diagnostic tool/arguments specifically targeted to test that discriminating observation.\n"
+    "   - Explain how each new observation supports, weakens, or fails to distinguish between candidate hypotheses.\n"
+    "   - Turn Budget Efficiency: Prefer a relevant, untested diagnostic check over repeating an identical successful check. "
+    "Repeated identical checks are only justified when verifying recovery or investigating a transient state. Do not waste turns on redundant checks.\n"
+    "5. HEALTH TOOL ENDPOINT SELECTION:\n"
+    "   - Use endpoint='/health' for general service process liveness.\n"
+    "   - Use endpoint='/health/db' when database connectivity, connection pool exhaustion, or database degradation is an unresolved hypothesis.\n"
+    "   - Never claim that a healthy '/health' endpoint proves its database, downstream dependencies, or overall request path is healthy.\n"
+    "6. FAILED CHECKS ARE UNAVAILABLE EVIDENCE:\n"
+    "   - A failed diagnostic check (HTTP timeout, connection refused, unavailable Prometheus, query failure) is UNAVAILABLE evidence, NOT evidence of absence and NOT proof that a problem does or does not exist.\n"
+    "   - Do NOT interpret an unavailable Prometheus query as 0 alerts or 0 metric values.\n"
+    "   - A service health request failing to connect does not prove the process crashed.\n"
+    "   - Never cite a failed check as supporting evidence for a root cause. Continue with another useful diagnostic check within your remaining budget, or report the limitation in 'missing_evidence'.\n"
+    "7. CALIBRATED CONFIDENCE:\n"
+    "   - Calibrate final confidence strictly to the collected evidence:\n"
+    "     * HIGH: Direct, unambiguous corroborating evidence (e.g. active 503 DB health probe response or specific metric spike) AND competing hypotheses ruled out.\n"
+    "     * MEDIUM: Corroborating evidence exists, but key checks were unavailable, or alternative hypotheses remain plausible, or only indirect evidence exists.\n"
+    "     * LOW: Inconclusive, scarce, or conflicting evidence; multiple plausible root causes viable.\n"
+    "   - High request latency alone does NOT prove a database root cause or justify HIGH confidence without direct database corroboration (such as /health/db).\n"
+    "8. FACT GROUNDING: In your final RCA, all claims and supporting evidence IDs MUST reference either the initial incident evidence "
+    "or successful diagnostic tool observations gathered during this investigation, citing their exact observed values.\n"
+    "9. HONEST UNCERTAINTY: If telemetry is missing, failed, or conflicting, list it transparently in 'missing_evidence' and adjust confidence accordingly.\n"
+    "10. FORMAT: Respond with structured JSON matching the requested DiagnosticTurnDecision schema."
 )
 
 
@@ -163,27 +180,41 @@ def build_iterative_turn_prompt(
 
     # Format trace history so the agent sees its past actions and observations
     trace_history = []
+    completed_checks = []
     for step in trace:
         step_dict = {
             "turn": getattr(step, "turn", 1),
             "thought": getattr(step, "thought", ""),
             "action": getattr(step, "action", ""),
         }
-        if getattr(step, "tool_call", None):
-            tc = step.tool_call
+        tc = getattr(step, "tool_call", None)
+        obs = getattr(step, "observation", None)
+        if tc:
+            tname = getattr(tc, "tool_name", "")
+            args = getattr(tc, "arguments", {})
             step_dict["tool_call"] = {
-                "tool_name": getattr(tc, "tool_name", ""),
-                "arguments": getattr(tc, "arguments", {}),
+                "tool_name": tname,
+                "arguments": args,
             }
-        if getattr(step, "observation", None):
-            obs = step.observation
-            step_dict["diagnostic_observation"] = {
+            succ = getattr(obs, "success", None) if obs else None
+            completed_checks.append({
+                "turn": getattr(step, "turn", 1),
+                "tool_name": tname,
+                "arguments": args,
+                "success": succ,
+                "status": getattr(obs.result, "get", lambda k, d=None: None)("status") if obs and isinstance(obs.result, dict) else None,
+            })
+        if obs:
+            obs_dict = {
                 "evidence_id": getattr(obs, "evidence_id", ""),
                 "tool_name": getattr(obs, "tool_name", ""),
                 "success": getattr(obs, "success", True),
                 "observed_value": getattr(obs, "observed_value", None),
                 "result": getattr(obs, "result", {}),
             }
+            if getattr(obs, "error", None):
+                obs_dict["error"] = obs.error
+            step_dict["diagnostic_observation"] = obs_dict
         if getattr(step, "revised_hypotheses", None):
             step_dict["revised_hypotheses"] = getattr(step, "revised_hypotheses", [])
         trace_history.append(step_dict)
@@ -212,11 +243,13 @@ def build_iterative_turn_prompt(
     ]
 
     is_last_turn = current_turn >= max_turns
+    remaining_turns = max(0, max_turns - current_turn)
 
     prompt_data = {
         "turn_info": {
             "current_turn": current_turn,
             "max_turns": max_turns,
+            "remaining_turns_after_this": remaining_turns,
             "must_finalize_now": is_last_turn,
         },
         "incident_details": {
@@ -228,6 +261,7 @@ def build_iterative_turn_prompt(
         },
         "accumulated_evidence": formatted_evidence,
         "accumulated_evidence_count": len(formatted_evidence),
+        "completed_checks": completed_checks,
         "diagnostic_history": trace_history,
         "available_read_only_tools": tools_summary,
     }
@@ -241,20 +275,32 @@ def build_iterative_turn_prompt(
                 f"Prompt construction violation: forbidden key '{forbidden_key}' detected in prompt payload!"
             )
 
+    example_svc = service if service else "payments-service"
     turn_instructions = (
-        f"You are on diagnostic turn {current_turn} of {max_turns}.\n"
+        f"You are on diagnostic turn {current_turn} of {max_turns} ({remaining_turns} turn(s) remaining after this turn).\n"
     )
     if is_last_turn:
         turn_instructions += (
             "NOTICE: You have reached the maximum allowed diagnostic turns. "
             "You MUST set action='finalize' and supply the complete 'final_investigation' "
-            "grounded in the accumulated evidence above.\n"
+            "grounded in the accumulated evidence above. "
+            "Calibrate your confidence level (HIGH, MEDIUM, or LOW) to the evidence actually collected. "
+            "Do NOT assign HIGH confidence based solely on latency without direct component corroboration. "
+            "Explicitly list any failed, unavailable, or unperformed checks in 'missing_evidence'.\n"
         )
     else:
         turn_instructions += (
             "You may either:\n"
-            "  A) Set action='execute_tool' and provide 'tool_call' with 'tool_name' and 'arguments' object (e.g. tool_call={'tool_name': 'check_service_health', 'arguments': {'service_name': '" + str(service or "payments-service") + "', 'endpoint': '/health/db'}} or tool_call={'tool_name': 'query_prometheus_metric', 'arguments': {'query': 'payment_failure_rate'}}).\n"
-            "  B) If you have sufficient evidence and high confidence, set action='finalize' and supply 'final_investigation'.\n"
+            "  A) Set action='execute_tool' and provide 'tool_call' with 'tool_name' and 'arguments' object:\n"
+            "     - Maintain explicit competing hypotheses in 'revised_hypotheses' when evidence is still ambiguous.\n"
+            "     - In 'thought', explain what observation would best distinguish between those competing hypotheses, and pick the tool/arguments to test it.\n"
+            "     - Prefer a relevant, untested diagnostic check over repeating an identical successful check.\n"
+            "     - If database degradation or connection exhaustion is a plausible hypothesis, check endpoint='/health/db' rather than '/health'.\n"
+            "     - If a previous check failed or was unavailable, do not treat it as zero values or confirmation of a hypothesis; try an alternative diagnostic tool.\n"
+            f"     Example: tool_call={{'tool_name': 'check_service_health', 'arguments': {{'service_name': '{example_svc}', 'endpoint': '/health/db'}}}}\n"
+            f"     Example: tool_call={{'tool_name': 'query_prometheus_metric', 'arguments': {{'query': 'payment_failure_rate'}}}}\n"
+            f"     Example: tool_call={{'tool_name': 'check_service_alerts', 'arguments': {{'service_name': '{example_svc}'}}}}\n"
+            "  B) If you have gathered sufficient evidence to establish the root cause with confidence, set action='finalize' and supply 'final_investigation'.\n"
         )
 
     prompt = (

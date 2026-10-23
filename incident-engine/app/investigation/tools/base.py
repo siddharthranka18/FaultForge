@@ -1,6 +1,28 @@
+import re
 from abc import ABC, abstractmethod
 from typing import Any, Dict, Optional
 from app.investigation.models import DiagnosticObservation
+
+
+def sanitize_tool_error(error: Any) -> str:
+    """
+    Sanitize error messages to prevent leaking stack traces, credentials, or sensitive internals.
+    """
+    if not error:
+        return "Unknown error"
+    err_str = str(error)
+    # Remove stack traces if present
+    if "Traceback (most recent call last):" in err_str:
+        lines = err_str.strip().splitlines()
+        err_str = lines[-1] if lines else "Internal tool error"
+    # Redact sensitive credentials/tokens
+    err_str = re.sub(r'(bearer\s+)[a-zA-Z0-9_\-\.]+', r'\1[REDACTED]', err_str, flags=re.IGNORECASE)
+    err_str = re.sub(r'(token[=:]\s*)[^\s&]+', r'\1[REDACTED]', err_str, flags=re.IGNORECASE)
+    err_str = re.sub(r'(password[=:]\s*)[^\s&]+', r'\1[REDACTED]', err_str, flags=re.IGNORECASE)
+    err_str = re.sub(r'(api_?key[=:]\s*)[^\s&]+', r'\1[REDACTED]', err_str, flags=re.IGNORECASE)
+    if len(err_str) > 300:
+        err_str = err_str[:300] + "..."
+    return err_str.strip()
 
 
 class DiagnosticTool(ABC):

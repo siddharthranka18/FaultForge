@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 from app.clients.prometheus import PrometheusClient
 from app.investigation.models import DiagnosticObservation
-from app.investigation.tools.base import DiagnosticTool
+from app.investigation.tools.base import DiagnosticTool, sanitize_tool_error
 from app.investigation.exceptions import DisallowedActionError
 
 logger = logging.getLogger("faultforge.incident_engine.investigation.tools.prometheus")
@@ -95,36 +95,49 @@ class QueryPrometheusTool(DiagnosticTool):
             elif query_result.success:
                 # Query was valid but returned zero active series
                 obs_result = {
-                    "status": "empty",
+                    "status": "no_matches",
                     "query": clean_query,
                     "series_count": 0,
                     "first_value": None,
                     "series": [],
-                    "message": "Query executed successfully but returned zero metric samples",
+                    "message": "Query executed successfully; zero matching metric series returned",
                 }
-                observed_value = 0.0
+                observed_value = None
                 success = True
                 error_msg = None
             else:
+                safe_err = sanitize_tool_error(query_result.error_message)
+                status_str = getattr(query_result.status, "value", str(query_result.status)).lower()
+                if status_str in ("unavailable", "timeout"):
+                    status = status_str
+                elif "connection failed" in safe_err.lower() or "unavailable" in safe_err.lower():
+                    status = "unavailable"
+                elif "timed out" in safe_err.lower() or "timeout" in safe_err.lower():
+                    status = "timeout"
+                else:
+                    status = "query_failed"
+
                 obs_result = {
-                    "status": "query_failed",
+                    "status": status,
                     "query": clean_query,
-                    "error": query_result.error_message,
+                    "error": safe_err,
                 }
                 observed_value = None
                 success = False
-                error_msg = query_result.error_message
+                error_msg = safe_err
 
         except Exception as exc:
-            logger.error("Prometheus diagnostic tool execution error for '%s': %s", clean_query, exc)
+            safe_err = sanitize_tool_error(exc)
+            logger.error("Prometheus diagnostic tool execution error for '%s': %s", clean_query, safe_err)
+            status = "unavailable" if ("connection" in safe_err.lower() or "refused" in safe_err.lower()) else ("timeout" if "timeout" in safe_err.lower() else "error")
             obs_result = {
-                "status": "error",
+                "status": status,
                 "query": clean_query,
-                "error": str(exc),
+                "error": safe_err,
             }
             observed_value = None
             success = False
-            error_msg = str(exc)
+            error_msg = safe_err
 
         return DiagnosticObservation(
             evidence_id=evidence_id,

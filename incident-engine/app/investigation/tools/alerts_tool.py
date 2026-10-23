@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 from app.clients.prometheus import PrometheusClient
 from app.investigation.models import DiagnosticObservation
-from app.investigation.tools.base import DiagnosticTool
+from app.investigation.tools.base import DiagnosticTool, sanitize_tool_error
 from app.investigation.exceptions import DisallowedActionError
 
 logger = logging.getLogger("faultforge.incident_engine.investigation.tools.alerts")
@@ -72,34 +72,53 @@ class CheckServiceAlertsTool(DiagnosticTool):
                         "value": s.value,
                     })
 
+                has_alerts = len(firing_alerts) > 0
                 obs_result = {
+                    "status": "matching_alerts" if has_alerts else "no_matches",
                     "service": clean_service,
                     "query": promql,
                     "firing_alerts_count": len(firing_alerts),
                     "alerts": firing_alerts,
+                    "message": "Active alerts retrieved" if has_alerts else "Query executed successfully; zero active alerts found",
                 }
                 observed_value = len(firing_alerts)
                 success = True
                 error_msg = None
             else:
+                safe_err = sanitize_tool_error(query_result.error_message)
+                status_str = getattr(query_result.status, "value", str(query_result.status)).lower()
+                if status_str in ("unavailable", "timeout"):
+                    status = status_str
+                elif "connection failed" in safe_err.lower() or "unavailable" in safe_err.lower():
+                    status = "unavailable"
+                elif "timed out" in safe_err.lower() or "timeout" in safe_err.lower():
+                    status = "timeout"
+                else:
+                    status = "failed"
+
                 obs_result = {
+                    "status": status,
                     "service": clean_service,
                     "query": promql,
-                    "error": query_result.error_message,
+                    "error": safe_err,
                 }
                 observed_value = None
                 success = False
-                error_msg = query_result.error_message
+                error_msg = safe_err
 
         except Exception as exc:
-            logger.error("Error checking alerts for service '%s': %s", clean_service, exc)
+            safe_err = sanitize_tool_error(exc)
+            logger.error("Error checking alerts for service '%s': %s", clean_service, safe_err)
+            status = "unavailable" if ("connection" in safe_err.lower() or "refused" in safe_err.lower()) else ("timeout" if "timeout" in safe_err.lower() else "error")
             obs_result = {
+                "status": status,
                 "service": clean_service,
-                "error": str(exc),
+                "query": promql,
+                "error": safe_err,
             }
             observed_value = None
             success = False
-            error_msg = str(exc)
+            error_msg = safe_err
 
         return DiagnosticObservation(
             evidence_id=evidence_id,

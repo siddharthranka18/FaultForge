@@ -119,7 +119,10 @@ class DiagnosticAgent:
 
         # Handle providers returning a direct final StructuredInvestigationOutput
         if isinstance(raw_decision, dict) and "suspected_root_cause" in raw_decision and "action" not in raw_decision:
-            final_output = StructuredInvestigationOutput.model_validate(raw_decision)
+            final_output = self._sanitize_final_output_evidence(
+                StructuredInvestigationOutput.model_validate(raw_decision),
+                accumulated_evidence,
+            )
             finalize_step = InvestigationStep(
                 turn=current_turn,
                 thought="Direct investigation diagnosis provided by model.",
@@ -208,11 +211,16 @@ class DiagnosticAgent:
         obs_dict = obs.to_evidence_dict()
         accumulated_evidence.append(obs_dict)
 
+        obs_reasoning = (
+            f"Diagnostic check '{obs.tool_name}' result: {obs.result}"
+            if obs.success
+            else f"Diagnostic check '{obs.tool_name}' failed or unavailable: {obs.error or obs.result}"
+        )
         newly_gathered_evidence.append(
             SupportingEvidenceItem(
                 evidence_id=obs.evidence_id,
                 observed_value=obs.observed_value if obs.observed_value is not None else obs.result,
-                reasoning=f"Diagnostic check '{obs.tool_name}' result: {obs.result}",
+                reasoning=obs_reasoning,
             )
         )
 
@@ -253,7 +261,10 @@ class DiagnosticAgent:
                 f"Turn {current_turn}: Agent selected action 'finalize' but did not supply 'final_investigation'."
             )
 
-        final_output = decision.final_investigation
+        final_output = self._sanitize_final_output_evidence(
+            decision.final_investigation,
+            state.get("accumulated_evidence", []),
+        )
 
         finalize_step = InvestigationStep(
             turn=current_turn,
@@ -271,6 +282,42 @@ class DiagnosticAgent:
             "current_decision": None,
             "terminated": True,
         }
+
+    def _sanitize_final_output_evidence(
+        self,
+        final_output: StructuredInvestigationOutput,
+        accumulated_evidence: List[Dict[str, Any]],
+    ) -> StructuredInvestigationOutput:
+        """
+        Ensure failed diagnostic checks are never converted into successful supporting evidence.
+        Any failed check referenced in supporting evidence is safely moved to missing_evidence.
+        """
+        failed_eids = {
+            item["evidence_id"]: item
+            for item in accumulated_evidence
+            if isinstance(item, dict) and item.get("metadata", {}).get("success") is False
+        }
+        if not failed_eids:
+            return final_output
+
+        cleaned_ids = [eid for eid in final_output.supporting_evidence_ids if eid not in failed_eids]
+        cleaned_items = [item for item in final_output.supporting_evidence if item.evidence_id not in failed_eids]
+        missing_evidence = list(final_output.missing_evidence)
+
+        for eid, rec in failed_eids.items():
+            tool_name = rec.get("metadata", {}).get("tool_name", rec.get("name", "check"))
+            err = rec.get("metadata", {}).get("error", "unavailable")
+            desc = f"Diagnostic check '{tool_name}' failed or was unavailable: {err}"
+            if not any(tool_name in m for m in missing_evidence):
+                missing_evidence.append(desc)
+
+        return final_output.model_copy(
+            update={
+                "supporting_evidence_ids": cleaned_ids,
+                "supporting_evidence": cleaned_items,
+                "missing_evidence": missing_evidence,
+            }
+        )
 
     def _force_finalize_node(self, state: InvestigationGraphState) -> dict:
         """
@@ -301,7 +348,10 @@ class DiagnosticAgent:
         )
         if isinstance(raw_output, dict) and "final_investigation" in raw_output and raw_output["final_investigation"] is not None:
             raw_output = raw_output["final_investigation"]
-        final_output = StructuredInvestigationOutput.model_validate(raw_output)
+        final_output = self._sanitize_final_output_evidence(
+            StructuredInvestigationOutput.model_validate(raw_output),
+            accumulated_evidence,
+        )
 
         return {
             "final_output": final_output,
