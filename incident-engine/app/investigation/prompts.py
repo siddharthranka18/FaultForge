@@ -194,7 +194,15 @@ def build_iterative_turn_prompt(
         obs = getattr(step, "observation", None)
         if tc:
             tname = getattr(tc, "tool_name", "")
-            args = getattr(tc, "arguments", {})
+            raw_args = getattr(tc, "arguments", {})
+            if hasattr(raw_args, "to_dict"):
+                args = raw_args.to_dict()
+            elif hasattr(raw_args, "model_dump"):
+                args = raw_args.model_dump(exclude_none=True)
+            elif isinstance(raw_args, dict):
+                args = raw_args
+            else:
+                args = dict(raw_args or {})
             step_dict["tool_call"] = {
                 "tool_name": tname,
                 "arguments": args,

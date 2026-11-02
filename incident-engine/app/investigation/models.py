@@ -98,6 +98,80 @@ class ValidationSummary(BaseModel):
     fabricated_evidence_count: int = Field(0, description="Count of fabricated or ungrounded evidence references")
 
 
+class DiagnosticToolArguments(BaseModel):
+    """
+    Key-value arguments for diagnostic tools.
+    Explicitly declares fields required by permitted tools so that Gemini's
+    constrained JSON schema grammar allows non-empty argument payloads.
+    """
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    service_name: Optional[str] = Field(
+        None,
+        description="Target microservice name (e.g. 'payments-service', 'orders-service', 'notification-service')"
+    )
+    endpoint: Optional[str] = Field(
+        None,
+        description="Health endpoint to check: '/health' (general process liveness) or '/health/db' (database connectivity check)"
+    )
+    query: Optional[str] = Field(
+        None,
+        description="PromQL metric query expression to evaluate (e.g. 'payment_failure_rate', 'service_up')"
+    )
+    time: Optional[str] = Field(
+        None,
+        description="Optional evaluation timestamp"
+    )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert to dict, omitting None values, preserving extra attributes."""
+        res = self.model_dump(exclude_none=True)
+        if hasattr(self, "__pydantic_extra__") and self.__pydantic_extra__:
+            for k, v in self.__pydantic_extra__.items():
+                if v is not None:
+                    res[k] = v
+        return res
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.to_dict().get(key, default)
+
+    def __getitem__(self, key: str) -> Any:
+        return self.to_dict()[key]
+
+    def __contains__(self, key: str) -> bool:
+        return key in self.to_dict()
+
+    def __iter__(self):
+        return iter(self.to_dict())
+
+    def __len__(self):
+        return len(self.to_dict())
+
+    def keys(self):
+        return self.to_dict().keys()
+
+    def values(self):
+        return self.to_dict().values()
+
+    def items(self):
+        return self.to_dict().items()
+
+    def __repr__(self) -> str:
+        items = ", ".join(f"{k}={v!r}" for k, v in self.to_dict().items())
+        return f"DiagnosticToolArguments({items})"
+
+    def __str__(self) -> str:
+        return str(self.to_dict())
+
+    def __eq__(self, other: Any) -> bool:
+        if isinstance(other, dict):
+            return self.to_dict() == other
+        if isinstance(other, DiagnosticToolArguments):
+            return self.to_dict() == other.to_dict()
+        return super().__eq__(other)
+
+
+
 class DiagnosticToolCall(BaseModel):
     """Invocation request for a restricted read-only diagnostic check."""
     model_config = ConfigDict(extra="allow", populate_by_name=True)
@@ -106,8 +180,8 @@ class DiagnosticToolCall(BaseModel):
         ...,
         description="Name of the permitted diagnostic tool to execute: 'query_prometheus_metric', 'check_service_health', or 'check_service_alerts'"
     )
-    arguments: Dict[str, Any] = Field(
-        default_factory=dict,
+    arguments: DiagnosticToolArguments = Field(
+        default_factory=DiagnosticToolArguments,
         description=(
             "Key-value arguments for the chosen tool. MUST NOT be empty. "
             "For 'check_service_health': {'service_name': str, 'endpoint': '/health' or '/health/db'}. "
@@ -115,6 +189,7 @@ class DiagnosticToolCall(BaseModel):
             "For 'query_prometheus_metric': {'query': str}."
         )
     )
+
 
 
 class DiagnosticObservation(BaseModel):

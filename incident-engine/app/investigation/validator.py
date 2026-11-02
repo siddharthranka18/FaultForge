@@ -136,7 +136,17 @@ def validate_investigation_result(
             "UNJUSTIFIED_HIGH_CONFIDENCE: Confidence is rated HIGH despite all diagnostic checks failing or returning unavailable evidence"
         )
     elif output.confidence == ConfidenceLevel.HIGH:
+        diag_checks = [
+            item for item in evidence_map.values()
+            if item.get("evidence_type") == "diagnostic_check"
+        ]
+        if diag_checks and all(item.get("metadata", {}).get("success") is False for item in diag_checks):
+            flags.append(
+                "UNJUSTIFIED_HIGH_CONFIDENCE: Confidence is rated HIGH despite all diagnostic checks failing or returning unavailable evidence"
+            )
+
         db_keywords = ["database", "postgres", "postgresql"]
+
         root_cause_lower = output.suspected_root_cause.lower()
         if any(kw in root_cause_lower for kw in db_keywords):
             # Check if cited evidence is solely latency metrics

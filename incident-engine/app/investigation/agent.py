@@ -171,7 +171,15 @@ class DiagnosticAgent:
             )
 
         tool_name = tool_call.tool_name
-        arguments = dict(tool_call.arguments or {})
+        if hasattr(tool_call.arguments, "to_dict"):
+            arguments = tool_call.arguments.to_dict()
+        elif hasattr(tool_call.arguments, "model_dump"):
+            arguments = tool_call.arguments.model_dump(exclude_none=True)
+        elif isinstance(tool_call.arguments, dict):
+            arguments = dict(tool_call.arguments)
+        else:
+            arguments = dict(tool_call.arguments or {})
+
 
         # Strict security validation before execution
         try:

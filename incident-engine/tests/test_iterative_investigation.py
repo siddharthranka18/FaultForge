@@ -780,3 +780,199 @@ def test_service_alias_handling_notification_worker():
     mock_client.query_sync.assert_called_once_with(query='ALERTS{service="notification-service"}')
     assert obs_alrt.result["service"] == "notification-service"
 
+
+def test_gemini_schema_preserves_tool_arguments_properties():
+    """
+    Verify that when DiagnosticTurnDecision is sanitized for Google Gemini Developer API,
+    DiagnosticToolArguments retains declared properties ('service_name', 'endpoint', 'query')
+    without 'additionalProperties'. This guarantees Gemini's constrained decoding grammar
+    permits non-empty tool argument generation.
+    """
+    from app.investigation.providers.gemini import sanitize_schema_for_gemini
+    from app.investigation.models import DiagnosticTurnDecision, DiagnosticToolCall, DiagnosticToolArguments
+
+    sanitized = sanitize_schema_for_gemini(DiagnosticTurnDecision)
+
+    # Must contain $defs
+    assert "$defs" in sanitized
+    defs = sanitized["$defs"]
+    assert "DiagnosticToolArguments" in defs
+
+    args_def = defs["DiagnosticToolArguments"]
+    assert args_def.get("type") == "object"
+    # Crucial: additionalProperties must be stripped for Developer API
+    assert "additionalProperties" not in args_def
+    assert "additional_properties" not in args_def
+
+    # Crucial: properties must declare service_name, endpoint, and query
+    props = args_def.get("properties", {})
+    assert "service_name" in props
+    assert "endpoint" in props
+    assert "query" in props
+
+    # DiagnosticToolCall must reference DiagnosticToolArguments
+    call_def = defs["DiagnosticToolCall"]
+    assert call_def["properties"]["arguments"]["$ref"] == "#/$defs/DiagnosticToolArguments"
+
+
+def test_diagnostic_tool_arguments_dict_compatibility():
+    """
+    Verify that DiagnosticToolArguments behaves seamlessly like a dictionary
+    for backwards compatibility, while providing clean exclusion of None fields.
+    """
+    from app.investigation.models import DiagnosticToolArguments, DiagnosticToolCall
+
+    # 1. Empty arguments
+    empty_args = DiagnosticToolArguments()
+    assert empty_args.to_dict() == {}
+    assert dict(empty_args) == {}
+    assert empty_args == {}
+    assert {} == empty_args
+    assert "service_name" not in empty_args
+    assert empty_args.get("service_name") is None
+
+    # 2. Populated arguments
+    args = DiagnosticToolArguments(service_name="payments-service", endpoint="/health/db")
+    assert args.to_dict() == {"service_name": "payments-service", "endpoint": "/health/db"}
+    assert dict(args) == {"service_name": "payments-service", "endpoint": "/health/db"}
+    assert args.get("service_name") == "payments-service"
+    assert args["endpoint"] == "/health/db"
+    assert "service_name" in args
+    assert "query" not in args
+    assert args == {"service_name": "payments-service", "endpoint": "/health/db"}
+
+    # 3. Pydantic DiagnosticToolCall parses raw dict into DiagnosticToolArguments
+    call = DiagnosticToolCall(tool_name="check_service_health", arguments={"service_name": "orders-service"})
+    assert isinstance(call.arguments, DiagnosticToolArguments)
+    assert call.arguments.to_dict() == {"service_name": "orders-service"}
+    assert call.arguments.get("service_name") == "orders-service"
+
+
+def test_empty_or_malformed_arguments_lead_to_corrective_feedback():
+    """
+    Verify that executing tools with empty or malformed arguments produces structured
+    failures with informative errors that are fed back into prompt diagnostic history.
+    """
+    from app.investigation.tools.health_tool import CheckServiceHealthTool
+    from app.investigation.tools.alerts_tool import CheckServiceAlertsTool
+    from app.investigation.tools.prometheus_tool import QueryPrometheusTool
+    from app.investigation.prompts import build_iterative_turn_prompt
+    from app.investigation.models import InvestigationStep, DiagnosticToolCall, DiagnosticToolArguments
+
+    hlth = CheckServiceHealthTool()
+    alrt = CheckServiceAlertsTool()
+    prom = QueryPrometheusTool()
+
+    # Empty health call
+    obs_hlth = hlth.execute(**{})
+    assert obs_hlth.success is False
+    assert obs_hlth.result["status"] == "invalid_arguments"
+    assert "service_name" in obs_hlth.error
+
+    # Empty alerts call
+    obs_alrt = alrt.execute(**{})
+    assert obs_alrt.success is False
+    assert obs_alrt.result["status"] == "invalid_arguments"
+    assert "service_name" in obs_alrt.error
+
+    # Empty prometheus query
+    obs_prom = prom.execute(**{})
+    assert obs_prom.success is False
+    assert obs_prom.result["status"] == "invalid_arguments"
+    assert "query" in obs_prom.error
+
+    # Verify corrective feedback appears in iterative prompt history
+    step = InvestigationStep(
+        turn=1,
+        thought="Attempted health check",
+        action="execute_tool",
+        tool_call=DiagnosticToolCall(tool_name="check_service_health", arguments=DiagnosticToolArguments()),
+        observation=obs_hlth,
+    )
+    prompt = build_iterative_turn_prompt(
+        current_turn=2,
+        max_turns=3,
+        context={"incident_id": "inc-corr-1", "service": "payments-service"},
+        accumulated_evidence=[obs_hlth.to_evidence_dict()],
+        trace=[step],
+        available_tools=[],
+    )
+    assert "invalid_arguments" in prompt
+    assert "Missing required argument 'service_name'" in prompt
+
+
+
+def test_invalid_tool_calls_disallow_unjustified_high_confidence():
+    """
+    Verify that when all attempted diagnostic checks fail (e.g. invalid arguments or unreachable),
+    HIGH confidence is rejected by the validator in strict mode and flagged in non-strict mode,
+    while calibrated LOW or MEDIUM confidence is permitted.
+    """
+    import pytest
+    from app.investigation.models import StructuredInvestigationOutput, ConfidenceLevel
+    from app.investigation.validator import validate_investigation_result
+    from app.investigation.exceptions import InvestigationValidationError
+
+    # Context with 1 initial metric and 1 failed diagnostic check (invalid arguments)
+    evidence_context = [
+        {
+            "evidence_id": "evi-met-1",
+            "evidence_type": "metric",
+            "name": "payment_failure_rate",
+            "value": 0.28,
+            "metadata": {"success": True},
+            "description": "Payment failure rate elevated",
+        },
+        {
+            "evidence_id": "evi-diag-1",
+            "evidence_type": "diagnostic_check",
+            "name": "check_service_health",
+            "value": None,
+            "metadata": {"success": False, "status": "invalid_arguments", "error": "Missing service_name"},
+            "description": "Failed diagnostic check",
+        },
+    ]
+
+    output_high = StructuredInvestigationOutput(
+        incident_id="inc-test-conf-1",
+        suspected_root_cause="payments-service crashed",
+        supporting_evidence_ids=["evi-met-1"],
+        supporting_evidence=[],
+        alternative_hypotheses=[],
+        confidence=ConfidenceLevel.HIGH,
+        confidence_justification="Assuming crash despite diagnostic check failing",
+        missing_evidence=["Health check had invalid arguments"],
+        recommended_next_action="Rerun check with valid service_name",
+    )
+
+    # In strict mode, HIGH confidence must be rejected
+    with pytest.raises(InvestigationValidationError) as exc_info:
+        validate_investigation_result(
+            output=output_high,
+            supplied_evidence=evidence_context,
+            expected_incident_id="inc-test-conf-1",
+            strict=True,
+        )
+    assert "UNJUSTIFIED_HIGH_CONFIDENCE" in str(exc_info.value)
+
+    # In non-strict mode, it must be flagged
+    summary = validate_investigation_result(
+        output=output_high,
+        supplied_evidence=evidence_context,
+        expected_incident_id="inc-test-conf-1",
+        strict=False,
+    )
+    assert summary.is_valid is False
+    assert any("UNJUSTIFIED_HIGH_CONFIDENCE" in f for f in summary.flags)
+
+    # Calibrated LOW confidence passes validation
+    output_low = output_high.model_copy(update={"confidence": ConfidenceLevel.LOW})
+    summary_low = validate_investigation_result(
+        output=output_low,
+        supplied_evidence=evidence_context,
+        expected_incident_id="inc-test-conf-1",
+        strict=True,
+    )
+    assert summary_low.is_valid is True
+
+
