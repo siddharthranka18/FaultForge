@@ -50,7 +50,7 @@ client = TestClient(app)
 class MockLLMProvider(LLMProvider):
     """Mock LLM Provider for unit tests to ensure zero external API calls."""
 
-    def __init__(self, response_payload: Dict[str, Any], model_name: str = "gemini-2.5-flash-lite"):
+    def __init__(self, response_payload: Dict[str, Any], model_name: str = "gemini-3.5-flash-lite"):
         self._payload = response_payload
         self._model_name = model_name
 
@@ -578,7 +578,7 @@ def test_investigate_api_endpoint_success_and_errors():
             investigation=StructuredInvestigationOutput.model_validate(valid_payload),
             validation=ValidationSummary(is_valid=True, status="VALID"),
             provider="mock-gemini",
-            model="gemini-2.5-flash-lite",
+            model="gemini-3.5-flash-lite",
             observed_evidence_count=2,
         )
 

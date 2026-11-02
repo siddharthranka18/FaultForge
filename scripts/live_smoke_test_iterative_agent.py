@@ -8,12 +8,12 @@ It requires GEMINI_API_KEY to be set in your environment.
 Usage:
   # PowerShell
   $env:GEMINI_API_KEY = "your-api-key"
-  $env:GEMINI_MODEL = "gemini-2.5-flash-lite"
+  $env:GEMINI_MODEL = "gemini-3.5-flash-lite"
   python scripts/live_smoke_test_iterative_agent.py
 
   # Bash
   export GEMINI_API_KEY="your-api-key"
-  export GEMINI_MODEL="gemini-2.5-flash-lite"
+  export GEMINI_MODEL="gemini-3.5-flash-lite"
   python scripts/live_smoke_test_iterative_agent.py
 """
 
@@ -43,7 +43,7 @@ def main():
     print("=" * 70)
 
     api_key = os.getenv("GEMINI_API_KEY")
-    model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
+    model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
     if not api_key:
         print("[SKIPPED] GEMINI_API_KEY is not set in the environment.")

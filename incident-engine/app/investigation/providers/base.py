@@ -20,7 +20,7 @@ class LLMProvider(ABC):
     @property
     @abstractmethod
     def model_name(self) -> str:
-        """Active model identifier (e.g. 'gemini-2.5-flash-lite')."""
+        """Active model identifier (e.g. 'gemini-3.5-flash-lite')."""
         pass
 
     @abstractmethod

@@ -201,7 +201,7 @@ class InvestigationResult(BaseModel):
         description="Newly gathered diagnostic evidence items discovered during investigation"
     )
     provider: str = Field("google-gemini", description="LLM provider name")
-    model: str = Field("gemini-2.5-flash-lite", description="LLM model identifier")
+    model: str = Field("gemini-3.5-flash-lite", description="LLM model identifier")
     observed_evidence_count: int = Field(0, description="Total observed evidence records available in context")
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),

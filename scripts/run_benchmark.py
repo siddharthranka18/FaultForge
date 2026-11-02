@@ -78,6 +78,12 @@ def main():
         help="Maximum diagnostic turns allowed per scenario investigation. Default: 4",
     )
     parser.add_argument(
+        "--model",
+        type=str,
+        default=None,
+        help="Target Gemini model identifier (default: reads GEMINI_MODEL from env, fallback: gemini-3.5-flash-lite)",
+    )
+    parser.add_argument(
         "--strict",
         action="store_true",
         default=True,
@@ -134,10 +140,13 @@ def main():
 
     runner = BenchmarkRunner(
         mode=args.mode,
+        model_name=args.model,
         max_turns=args.max_turns,
         strict=args.strict,
         output_dir=output_dir,
     )
+    if args.mode == "live":
+        print(f"[*] Target Model:     {runner.model_name}")
 
     sids = None if args.scenarios == "all" else [s.strip() for s in args.scenarios.split(",")]
     report = runner.run_benchmark(scenario_ids=sids, save_results=True)

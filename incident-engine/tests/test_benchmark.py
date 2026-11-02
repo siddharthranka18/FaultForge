@@ -506,3 +506,150 @@ def test_existing_investigation_api_compatibility():
     assert legacy_score.service_match is True
     assert legacy_score.root_cause_keyword_match is True
     assert legacy_score.passed is True
+
+
+# ============================================================================
+# 13. Model Configuration Precedence and Respect for GEMINI_MODEL
+# ============================================================================
+
+def test_benchmark_model_configuration_precedence_and_gemini_model_respect(monkeypatch):
+    """
+    Verify that:
+    1. Safe default is 'gemini-3.5-flash-lite' when no explicit model is configured.
+    2. GEMINI_MODEL env var is respected by BenchmarkRunner and GeminiProvider.
+    3. Explicit model argument takes precedence over environment variable without silent override.
+    4. BenchmarkRunner passes the resolved model_name to GeminiProvider in live mode.
+    """
+    from app.investigation.providers.gemini import GeminiProvider
+
+    # Case A: Safe default fallback to gemini-3.5-flash-lite
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    runner_default = BenchmarkRunner(mode="mock")
+    assert runner_default.model_name == "gemini-3.5-flash-lite"
+
+    provider_default = GeminiProvider(api_key="test-key")
+    assert provider_default.model_name == "gemini-3.5-flash-lite"
+
+    # Case B: GEMINI_MODEL env var is respected when no explicit model passed
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    runner_env = BenchmarkRunner(mode="mock")
+    assert runner_env.model_name == "gemini-3.5-flash-lite"
+
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-test-custom-model")
+    runner_custom = BenchmarkRunner(mode="mock")
+    assert runner_custom.model_name == "gemini-test-custom-model"
+
+    provider_custom = GeminiProvider(api_key="test-key")
+    assert provider_custom.model_name == "gemini-test-custom-model"
+
+    # Case C: Explicit model argument takes precedence over environment variable (no silent override)
+    runner_explicit = BenchmarkRunner(mode="mock", model_name="gemini-explicit-override")
+    assert runner_explicit.model_name == "gemini-explicit-override"
+
+    provider_explicit = GeminiProvider(api_key="test-key", model_name="gemini-explicit-override")
+    assert provider_explicit.model_name == "gemini-explicit-override"
+
+    # Case D: Verify live mode initializes GeminiProvider with resolved model_name
+    monkeypatch.setenv("GEMINI_API_KEY", "mock-test-key")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    runner_live = BenchmarkRunner(mode="live", model_name="gemini-3.5-flash-lite")
+
+    scenario = get_scenario("scenario-payment-provider-failure-001")
+    with patch("app.investigation.providers.gemini.GeminiProvider") as mock_gemini_cls:
+        mock_instance = MagicMock()
+        mock_instance.provider_name = "google-gemini"
+        mock_instance.model_name = "gemini-3.5-flash-lite"
+        mock_instance.verify_model_availability.return_value = True
+        mock_gemini_cls.return_value = mock_instance
+
+        with patch.object(runner_live, "inject_fault", return_value=True), \
+             patch.object(runner_live, "create_or_identify_incident", return_value={"incident_id": "inc-test", "service": "payments-service", "alert_name": "HighPaymentFailureRate"}), \
+             patch.object(runner_live, "collect_evidence_snapshot", return_value={"incident_id": "inc-test", "service": "payments-service", "observed_evidence": []}):
+
+            with patch("app.investigation.agent.DiagnosticAgent.investigate") as mock_investigate:
+                mock_investigate.return_value = InvestigationResult(
+                    status="success",
+                    incident_id="inc-test",
+                    investigation=StructuredInvestigationOutput(
+                        incident_id="inc-test",
+                        suspected_root_cause=scenario.expected_root_cause,
+                        confidence=ConfidenceLevel.HIGH,
+                        confidence_justification="Test",
+                        recommended_next_action="Check",
+                    ),
+                )
+                runner_live.run_scenario(scenario)
+
+        # Assert GeminiProvider was constructed with model_name='gemini-3.5-flash-lite'
+        mock_gemini_cls.assert_called_once_with(
+            api_key="mock-test-key",
+            model_name="gemini-3.5-flash-lite",
+        )
+
+
+# ============================================================================
+# 14. Ground-Truth Leakage & Evaluation Limitation Verification
+# ============================================================================
+
+def test_mock_provider_ground_truth_leakage_and_context_isolation():
+    """
+    Verify the architectural difference between:
+    1. Operational agent context: strictly isolated by verify_rca_context_isolation.
+    2. DeterministicBenchmarkMockProvider: receives ScenarioGroundTruth directly and
+       mirrors scenario.expected_root_cause verbatim without analyzing telemetry.
+    """
+    scenario = get_scenario("scenario-payment-provider-failure-001")
+    assert scenario is not None
+
+    # Part A: Verify that operational context builder strictly forbids ground truth leakage
+    leaky_context = {
+        "incident_id": "inc-test-leak",
+        "service": "payments-service",
+        "expected_root_cause": scenario.expected_root_cause,  # FORBIDDEN!
+        "observed_evidence": [],
+    }
+    with pytest.raises(RCAContextIsolationError) as exc_info:
+        verify_rca_context_isolation(leaky_context)
+    assert "Ground truth leakage detected" in str(exc_info.value)
+
+    # Part B: Demonstrate that DeterministicBenchmarkMockProvider directly accesses ground truth
+    mock_provider = DeterministicBenchmarkMockProvider(scenario)
+    assert mock_provider._scenario is scenario
+
+    result = mock_provider.generate_investigation(
+        prompt="Synthesize root cause analysis for incident inc-test-001",
+        system_instruction="Analyze telemetry",
+        response_schema=StructuredInvestigationOutput,
+    )
+    # The mock provider outputs the exact ground-truth root cause string
+    assert result["suspected_root_cause"] == scenario.expected_root_cause
+    assert result["confidence"] == "HIGH"
+
+
+def test_evaluator_keyword_matching_limitations():
+    """
+    Verify evaluator behavior:
+    1. Evaluator rewards keyword presence (required_keywords) matching the ground truth.
+    2. Lexical keyword presence alone cannot distinguish a correct causal claim from a
+       negated or syntactically inverted claim that still contains the required tokens.
+    This demonstrates why 7/7 mock accuracy indicates deterministic mock alignment,
+    not real-world diagnostic intelligence.
+    """
+    scenario = get_scenario("scenario-payment-provider-failure-001")
+    assert scenario is not None
+    assert "required_keywords" in scenario.metadata
+    assert "payment" in scenario.metadata["required_keywords"]
+    assert "gateway" in scenario.metadata["required_keywords"]
+
+    # Prediction contains required keywords ("payment", "gateway") but inverted logic:
+    inverted_claim_prediction = {
+        "predicted_service": "payments-service",
+        "predicted_root_cause": "The external payment gateway is healthy and operational, but local network config dropped packets",
+        "confidence": "HIGH",
+    }
+    scorecard = evaluate_rca_prediction(inverted_claim_prediction, scenario)
+    # Because 'payment' and 'gateway' are present as substrings, the keyword matcher evaluates as CORRECT
+    assert scorecard.correctness == DiagnosisCorrectness.CORRECT
+    # This proves lexical matching rewards keyword presence rather than semantic causality
+
+

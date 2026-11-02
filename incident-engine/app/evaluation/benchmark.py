@@ -448,7 +448,7 @@ class BenchmarkRunner:
         self,
         mode: str = "mock",
         api_key: Optional[str] = None,
-        model_name: str = "gemini-2.5-flash-lite",
+        model_name: Optional[str] = None,
         max_turns: int = 4,
         strict: bool = True,
         output_dir: Optional[Union[str, Path]] = None,
@@ -457,7 +457,15 @@ class BenchmarkRunner:
     ):
         self.mode = mode.lower().strip()
         self.api_key = api_key or os.getenv("GEMINI_API_KEY")
-        self.model_name = model_name
+
+        # Resolve model_name: explicit param -> GEMINI_MODEL env var -> config default -> safe default "gemini-3.5-flash-lite"
+        from app.config import GEMINI_MODEL
+        self.model_name = (
+            model_name
+            or os.getenv("GEMINI_MODEL")
+            or GEMINI_MODEL
+            or "gemini-3.5-flash-lite"
+        )
         self.max_turns = max_turns
         self.strict = strict
         self.output_dir = Path(output_dir) if output_dir else Path("evaluation/reports")
@@ -941,6 +949,12 @@ def main():
         help="Maximum diagnostic turns allowed per scenario investigation. Default: 4",
     )
     parser.add_argument(
+        "--model",
+        type=str,
+        default=None,
+        help="Target Gemini model identifier (default: reads GEMINI_MODEL from env, fallback: gemini-3.5-flash-lite)",
+    )
+    parser.add_argument(
         "--strict",
         action="store_true",
         default=True,
@@ -970,10 +984,13 @@ def main():
 
     runner = BenchmarkRunner(
         mode=args.mode,
+        model_name=args.model,
         max_turns=args.max_turns,
         strict=args.strict,
         output_dir=Path(args.output).parent if args.output else None,
     )
+    if args.mode == "live":
+        print(f"[*] Target Model: {runner.model_name}")
 
     sids = None if args.scenarios == "all" else [s.strip() for s in args.scenarios.split(",")]
     report = runner.run_benchmark(scenario_ids=sids, save_results=True)

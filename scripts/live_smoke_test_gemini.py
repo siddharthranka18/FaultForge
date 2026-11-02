@@ -8,12 +8,12 @@ It NEVER runs automatically as part of the automated test suite to prevent API q
 Usage:
   # PowerShell
   $env:GEMINI_API_KEY = "your-api-key"
-  $env:GEMINI_MODEL = "gemini-2.5-flash-lite"  # or another available model
+  $env:GEMINI_MODEL = "gemini-3.5-flash-lite"
   python scripts/live_smoke_test_gemini.py
 
   # Bash
   export GEMINI_API_KEY="your-api-key"
-  export GEMINI_MODEL="gemini-2.5-flash-lite"
+  export GEMINI_MODEL="gemini-3.5-flash-lite"
   python scripts/live_smoke_test_gemini.py
 """
 
@@ -43,7 +43,7 @@ def main():
     print("=" * 60)
 
     api_key = os.getenv("GEMINI_API_KEY")
-    model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
+    model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
     if not api_key:
         print("[SKIPPED] GEMINI_API_KEY is not set in the environment.")
@@ -83,7 +83,7 @@ def main():
             print(f"  [+] Model '{model_name}' is accessible: {available}")
         except ProviderModelUnavailableError as err:
             print(f"  [!] Configured model '{model_name}' is not accessible: {err}")
-            print("      Tip: try setting GEMINI_MODEL to an accessible model (e.g. gemini-2.5-flash-lite or gemini-3.5-flash-lite)")
+            print("      Tip: try setting GEMINI_MODEL to an accessible model (e.g. gemini-3.5-flash-lite)")
             sys.exit(1)
         except ProviderTimeoutError as err:
             print(f"  [!] Model metadata lookup timed out: {err}")
