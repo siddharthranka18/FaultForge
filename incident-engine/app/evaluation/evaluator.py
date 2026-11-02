@@ -167,9 +167,9 @@ def evaluate_rca_prediction(
 
     # If service wasn't explicitly provided, infer from root cause text or incident lookup
     if not pred_svc and pred_rc:
-        for svc_token in ("payments-service", "orders-service", "notification-service", "payments", "orders", "notification"):
+        for svc_token in ("payments-service", "orders-service", "notification-service", "notification-worker", "payments", "orders", "notification"):
             if svc_token in pred_rc:
-                pred_svc = svc_token
+                pred_svc = "notification-service" if svc_token in ("notification-worker", "notification") else svc_token
                 break
 
     if not pred_svc and pred_dict.get("incident_id"):

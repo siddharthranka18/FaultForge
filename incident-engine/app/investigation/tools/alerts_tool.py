@@ -11,6 +11,14 @@ from app.investigation.exceptions import DisallowedActionError
 logger = logging.getLogger("faultforge.incident_engine.investigation.tools.alerts")
 
 
+SERVICE_ALIASES = {
+    "notification-worker": "notification-service",
+    "notification": "notification-service",
+    "payments": "payments-service",
+    "orders": "orders-service",
+}
+
+
 class CheckServiceAlertsTool(DiagnosticTool):
     """
     Restricted read-only tool to inspect active and pending alert conditions for a service.
@@ -39,25 +47,41 @@ class CheckServiceAlertsTool(DiagnosticTool):
             "properties": {
                 "service_name": {
                     "type": "string",
-                    "description": "The service name to check for active alerts (e.g. 'payments-service')",
+                    "description": "The service name to check for active alerts (e.g. 'payments-service', 'orders-service', 'notification-service')",
                 },
             },
             "required": ["service_name"],
         }
 
     def execute(self, **kwargs: Any) -> DiagnosticObservation:
+        evidence_id = f"evi-diag-alrt-{uuid.uuid4().hex[:8]}"
+
         service_name = (
             kwargs.get("service_name")
             or kwargs.get("service")
             or kwargs.get("target_service")
             or kwargs.get("name")
         )
-        if not service_name or not isinstance(service_name, str):
-            raise DisallowedActionError("Argument 'service_name' is required and must be a string.")
+        if not service_name or not isinstance(service_name, str) or not service_name.strip():
+            return DiagnosticObservation(
+                evidence_id=evidence_id,
+                tool_name=self.name,
+                arguments=kwargs,
+                success=False,
+                result={
+                    "status": "invalid_arguments",
+                    "error": "Missing required argument 'service_name'. You must specify the service name (e.g. 'payments-service', 'orders-service', 'notification-service').",
+                },
+                observed_value=None,
+                metric_name="active_alerts",
+                source="prometheus_alerts",
+                timestamp=datetime.now(timezone.utc),
+                error="Missing required argument 'service_name'. You must specify the service name.",
+            )
 
         clean_service = service_name.strip()
-        evidence_id = f"evi-diag-alrt-{uuid.uuid4().hex[:8]}"
-        promql = f'ALERTS{{service="{clean_service}"}}'
+        canonical_service = SERVICE_ALIASES.get(clean_service.lower(), clean_service)
+        promql = f'ALERTS{{service="{canonical_service}"}}'
 
         try:
             query_result = self._client.query_sync(query=promql)
@@ -75,11 +99,11 @@ class CheckServiceAlertsTool(DiagnosticTool):
                 has_alerts = len(firing_alerts) > 0
                 obs_result = {
                     "status": "matching_alerts" if has_alerts else "no_matches",
-                    "service": clean_service,
+                    "service": canonical_service,
                     "query": promql,
                     "firing_alerts_count": len(firing_alerts),
                     "alerts": firing_alerts,
-                    "message": "Active alerts retrieved" if has_alerts else "Query executed successfully; zero active alerts found",
+                    "message": "Active alerts retrieved" if has_alerts else f"Query executed successfully; zero active firing alerts found in Prometheus for service '{canonical_service}'",
                 }
                 observed_value = len(firing_alerts)
                 success = True
@@ -98,7 +122,7 @@ class CheckServiceAlertsTool(DiagnosticTool):
 
                 obs_result = {
                     "status": status,
-                    "service": clean_service,
+                    "service": canonical_service,
                     "query": promql,
                     "error": safe_err,
                 }
@@ -108,11 +132,11 @@ class CheckServiceAlertsTool(DiagnosticTool):
 
         except Exception as exc:
             safe_err = sanitize_tool_error(exc)
-            logger.error("Error checking alerts for service '%s': %s", clean_service, safe_err)
+            logger.error("Error checking alerts for service '%s': %s", canonical_service, safe_err)
             status = "unavailable" if ("connection" in safe_err.lower() or "refused" in safe_err.lower()) else ("timeout" if "timeout" in safe_err.lower() else "error")
             obs_result = {
                 "status": status,
-                "service": clean_service,
+                "service": canonical_service,
                 "query": promql,
                 "error": safe_err,
             }
@@ -123,11 +147,11 @@ class CheckServiceAlertsTool(DiagnosticTool):
         return DiagnosticObservation(
             evidence_id=evidence_id,
             tool_name=self.name,
-            arguments={"service_name": clean_service},
+            arguments={"service_name": canonical_service},
             success=success,
             result=obs_result,
             observed_value=observed_value,
-            metric_name=f"{clean_service}_active_alerts",
+            metric_name=f"{canonical_service}_active_alerts",
             source="prometheus_alerts",
             timestamp=datetime.now(timezone.utc),
             error=error_msg,

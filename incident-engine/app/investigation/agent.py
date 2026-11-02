@@ -173,12 +173,6 @@ class DiagnosticAgent:
         tool_name = tool_call.tool_name
         arguments = dict(tool_call.arguments or {})
 
-        # Default service_name for health/alerts tools
-        if tool_name in ("check_service_health", "check_service_alerts"):
-            if "service_name" not in arguments and "service" not in arguments:
-                if context.get("service"):
-                    arguments["service_name"] = context.get("service")
-
         # Strict security validation before execution
         try:
             tool_registry.validate_action_safety(tool_name)

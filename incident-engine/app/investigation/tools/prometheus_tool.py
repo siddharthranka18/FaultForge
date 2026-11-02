@@ -34,7 +34,9 @@ class QueryPrometheusTool(DiagnosticTool):
     def description(self) -> str:
         return (
             "Execute a safe, read-only PromQL query against Prometheus to retrieve current metric values, "
-            "rates, or failure counts (e.g. 'rate(payment_failures_total[1m])' or 'payment_latency_p99'). "
+            "rates, or failure counts. Common metrics: 'payment_failure_rate', 'order_failure_rate', "
+            "'service_up', 'payment_latency_p99', 'postgres_active_connections', 'notification_retry_rate', "
+            "'orders_failed_total', 'payment_failures_total'. "
             "Returns status, evaluated value, series count, and timestamp."
         )
 
@@ -45,7 +47,7 @@ class QueryPrometheusTool(DiagnosticTool):
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "The PromQL metric query expression to evaluate (e.g. 'payment_failure_rate')",
+                    "description": "The PromQL metric query expression to evaluate (e.g. 'payment_failure_rate', 'service_up', 'orders_failed_total')",
                 },
                 "time": {
                     "type": "string",
@@ -56,9 +58,24 @@ class QueryPrometheusTool(DiagnosticTool):
         }
 
     def execute(self, **kwargs: Any) -> DiagnosticObservation:
+        evidence_id = f"evi-diag-prom-{uuid.uuid4().hex[:8]}"
         query = kwargs.get("query") or kwargs.get("promql") or kwargs.get("expression")
-        if not query or not isinstance(query, str):
-            raise DisallowedActionError("Argument 'query' is required and must be a non-empty string.")
+        if not query or not isinstance(query, str) or not query.strip():
+            return DiagnosticObservation(
+                evidence_id=evidence_id,
+                tool_name=self.name,
+                arguments=kwargs,
+                success=False,
+                result={
+                    "status": "invalid_arguments",
+                    "error": "Missing required argument 'query'. You must specify a non-empty PromQL metric query (e.g. 'payment_failure_rate', 'service_up').",
+                },
+                observed_value=None,
+                metric_name="prometheus_query",
+                source="prometheus",
+                timestamp=datetime.now(timezone.utc),
+                error="Missing required argument 'query'. You must specify a non-empty PromQL query expression.",
+            )
 
         clean_query = query.strip()
         lower_query = clean_query.lower()
@@ -71,7 +88,6 @@ class QueryPrometheusTool(DiagnosticTool):
                 )
 
         eval_time = kwargs.get("time")
-        evidence_id = f"evi-diag-prom-{uuid.uuid4().hex[:8]}"
 
         try:
             query_result = self._client.query_sync(query=clean_query, time=eval_time)

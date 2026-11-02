@@ -18,8 +18,16 @@ DEFAULT_SERVICE_URLS = {
     "orders-service": os.getenv("ORDERS_SERVICE_URL", "http://localhost:8001"),
     "payments-service": os.getenv("PAYMENTS_SERVICE_URL", "http://localhost:8002"),
     "notification-service": os.getenv("NOTIFICATION_SERVICE_URL", "http://localhost:8003"),
+    "notification-worker": os.getenv("NOTIFICATION_SERVICE_URL", "http://localhost:8003"),
     "incident-engine": os.getenv("INCIDENT_ENGINE_URL", "http://localhost:8004"),
     "api-gateway": os.getenv("API_GATEWAY_URL", "http://localhost:8000"),
+}
+
+SERVICE_ALIASES = {
+    "notification-worker": "notification-service",
+    "notification": "notification-service",
+    "payments": "payments-service",
+    "orders": "orders-service",
 }
 
 ALLOWED_HEALTH_ENDPOINTS = ["/health", "/health/db", "/health/ready", "/health/live"]
@@ -50,7 +58,7 @@ class CheckServiceHealthTool(DiagnosticTool):
     def description(self) -> str:
         return (
             "Check the operational health and dependency status of a microservice via read-only HTTP GET. "
-            "Supported services: 'payments-service', 'orders-service', 'notification-service', 'incident-engine', 'api-gateway'. "
+            "Supported services: 'payments-service', 'orders-service', 'notification-service' (or 'notification-worker'), 'incident-engine', 'api-gateway'. "
             "Supported endpoints: '/health' (general process liveness) or '/health/db' (database connectivity check). "
             "Select '/health/db' when database connectivity, pool exhaustion, or database degradation is an unresolved hypothesis. "
             "Returns HTTP status code, latency, and service response payload."
@@ -63,7 +71,7 @@ class CheckServiceHealthTool(DiagnosticTool):
             "properties": {
                 "service_name": {
                     "type": "string",
-                    "description": "Name of the target microservice (e.g. 'payments-service', 'orders-service')",
+                    "description": "Name of the target microservice (e.g. 'payments-service', 'orders-service', 'notification-service')",
                 },
                 "endpoint": {
                     "type": "string",
@@ -76,14 +84,30 @@ class CheckServiceHealthTool(DiagnosticTool):
         }
 
     def execute(self, **kwargs: Any) -> DiagnosticObservation:
+        evidence_id = f"evi-diag-hlth-{uuid.uuid4().hex[:8]}"
+
         service_name = (
             kwargs.get("service_name")
             or kwargs.get("service")
             or kwargs.get("target_service")
             or kwargs.get("name")
         )
-        if not service_name or not isinstance(service_name, str):
-            raise DisallowedActionError("Argument 'service_name' is required and must be a string.")
+        if not service_name or not isinstance(service_name, str) or not service_name.strip():
+            return DiagnosticObservation(
+                evidence_id=evidence_id,
+                tool_name=self.name,
+                arguments=kwargs,
+                success=False,
+                result={
+                    "status": "invalid_arguments",
+                    "error": "Missing required argument 'service_name'. You must specify the service name (e.g. 'payments-service', 'orders-service', 'notification-service').",
+                },
+                observed_value=None,
+                metric_name="service_health",
+                source="service_health",
+                timestamp=datetime.now(timezone.utc),
+                error="Missing required argument 'service_name'. You must specify the service name.",
+            )
 
         endpoint = kwargs.get("endpoint") or "/health"
         if not endpoint.startswith("/"):
@@ -95,9 +119,10 @@ class CheckServiceHealthTool(DiagnosticTool):
                 f"Endpoint '{endpoint}' is not permitted. Permitted health endpoints: {ALLOWED_HEALTH_ENDPOINTS}"
             )
 
-        # Lookup base URL
+        # Lookup base URL with alias resolution
         clean_service = service_name.strip().lower()
-        base_url = self._service_urls.get(clean_service)
+        canonical_service = SERVICE_ALIASES.get(clean_service, clean_service)
+        base_url = self._service_urls.get(clean_service) or self._service_urls.get(canonical_service)
         if not base_url:
             # Check if an explicit local URL was passed in arguments
             if clean_service.startswith("http://localhost:") or clean_service.startswith("http://127.0.0.1:"):
@@ -105,12 +130,23 @@ class CheckServiceHealthTool(DiagnosticTool):
                 clean_service = "custom-service"
             else:
                 available = list(self._service_urls.keys())
-                raise DisallowedActionError(
-                    f"Unknown service '{clean_service}'. Available registered services: {available}"
+                return DiagnosticObservation(
+                    evidence_id=evidence_id,
+                    tool_name=self.name,
+                    arguments={"service_name": clean_service, "endpoint": endpoint},
+                    success=False,
+                    result={
+                        "status": "unknown_service",
+                        "error": f"Unknown service '{clean_service}'. Available registered services: {available}",
+                    },
+                    observed_value=None,
+                    metric_name=f"{clean_service}_health",
+                    source="service_health",
+                    timestamp=datetime.now(timezone.utc),
+                    error=f"Unknown service '{clean_service}'. Available registered services: {available}",
                 )
 
         target_url = f"{base_url.rstrip('/')}{endpoint}"
-        evidence_id = f"evi-diag-hlth-{uuid.uuid4().hex[:8]}"
 
         start_time = time.time()
         try:
@@ -146,18 +182,18 @@ class CheckServiceHealthTool(DiagnosticTool):
             latency_ms = round((time.time() - start_time) * 1000, 2)
             safe_err = sanitize_tool_error(conn_err)
             obs_result = {
-                "status": "unavailable",
+                "status": "probe_connection_failed",
                 "service": clean_service,
                 "endpoint": endpoint,
                 "target_url": target_url,
                 "status_code": None,
                 "latency_ms": latency_ms,
                 "is_healthy": False,
-                "error": f"Connection failed or service unreachable: {safe_err}",
+                "error": f"Diagnostic probe could not establish connection to {target_url} ({safe_err}). This indicates a probe reachability/configuration failure, not verified process health status.",
             }
-            observed_value = {"status": "unreachable", "error": "connection_refused"}
+            observed_value = {"probe_status": "connection_refused", "probe_reachable": False}
             success = False
-            error_msg = f"Service unreachable: {safe_err}"
+            error_msg = f"Diagnostic probe connection refused at {target_url}. Target service port may not be listening or probe endpoint is misconfigured."
 
         except httpx.ReadTimeout as timeout_err:
             latency_ms = round((time.time() - start_time) * 1000, 2)

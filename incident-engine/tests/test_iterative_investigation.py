@@ -583,3 +583,200 @@ def test_api_investigate_endpoint_supports_iterative_param():
             iterative=True,
             max_turns=3,
         )
+
+
+# ============================================================================
+# Focused Tests for Phase 8 Diagnostic Quality & Semantics
+# ============================================================================
+
+def test_tools_reject_empty_arguments():
+    """Verify that all diagnostic tools reject empty arguments without crashing."""
+    health_tool = CheckServiceHealthTool()
+    alerts_tool = CheckServiceAlertsTool()
+    prom_tool = QueryPrometheusTool()
+
+    # 1. Health tool called with empty dict
+    obs_hlth = health_tool.execute()
+    assert obs_hlth.success is False
+    assert obs_hlth.result["status"] == "invalid_arguments"
+    assert "service_name" in obs_hlth.error
+
+    # 2. Alerts tool called with empty dict
+    obs_alrt = alerts_tool.execute()
+    assert obs_alrt.success is False
+    assert obs_alrt.result["status"] == "invalid_arguments"
+    assert "service_name" in obs_alrt.error
+
+    # 3. Prometheus metric tool called with empty dict
+    obs_prom = prom_tool.execute()
+    assert obs_prom.success is False
+    assert obs_prom.result["status"] == "invalid_arguments"
+    assert "query" in obs_prom.error
+
+
+def test_agent_does_not_silently_default_tool_arguments():
+    """
+    Verify that DiagnosticAgent does NOT silently inject service_name
+    when the agent passes empty arguments in tool_call.
+    """
+    incident_id, service, ev1_id = create_test_incident()
+
+    # Agent requests check_service_health with empty arguments
+    mock_provider = MultiTurnMockLLMProvider([
+        {
+            "thought": "Probing health with empty arguments",
+            "action": "execute_tool",
+            "tool_call": {
+                "tool_name": "check_service_health",
+                "arguments": {},  # Model failed to supply service_name!
+            },
+            "revised_hypotheses": ["Service down"],
+            "final_investigation": None,
+        },
+        {
+            "thought": "Finalize after seeing invalid argument error",
+            "action": "finalize",
+            "tool_call": None,
+            "revised_hypotheses": [],
+            "final_investigation": {
+                "incident_id": incident_id,
+                "suspected_root_cause": "Inconclusive due to invalid check",
+                "supporting_evidence_ids": [ev1_id],
+                "supporting_evidence": [{"evidence_id": ev1_id, "observed_value": 0.28, "reasoning": "Observed"}],
+                "alternative_hypotheses": [],
+                "confidence": "LOW",
+                "confidence_justification": "Evidence is inconclusive",
+                "missing_evidence": ["Health status not obtained"],
+                "recommended_next_action": "Check configuration",
+            },
+        },
+    ])
+
+    registry = DiagnosticToolRegistry()
+    registry.register(CheckServiceHealthTool())
+
+    agent = DiagnosticAgent(
+        provider=mock_provider,
+        tool_registry=registry,
+        max_turns=3,
+        persist_evidence=False,
+    )
+
+    context = {
+        "incident_id": incident_id,
+        "service": "payments-service",
+        "alert_name": "HighPaymentFailureRate",
+        "observed_evidence": [{"evidence_id": ev1_id, "name": "fail_rate", "value": 0.28}],
+    }
+    result = agent.investigate(incident_id=incident_id, strict=True, context=context)
+
+    # In turn 1 trace: arguments must remain empty and observation must be failure
+    step_1 = result.investigation_trace[0]
+    assert step_1.tool_call.arguments == {}
+    assert step_1.observation.success is False
+    assert step_1.observation.result["status"] == "invalid_arguments"
+    assert "service_name" in step_1.observation.error
+
+
+def test_health_tool_probe_failure_vs_service_failure():
+    """
+    Verify that connection failure (probe reachability issue) is explicitly
+    distinguished from verified service unhealthiness (HTTP 500/503).
+    """
+    import httpx
+
+    tool = CheckServiceHealthTool()
+
+    # Case A: Connection refused (probe reachability failure)
+    with patch("httpx.Client.get", side_effect=httpx.ConnectError("Connection refused")):
+        obs_conn = tool.execute(service_name="payments-service", endpoint="/health")
+        assert obs_conn.success is False
+        assert obs_conn.result["status"] == "probe_connection_failed"
+        assert obs_conn.result["is_healthy"] is False
+        assert obs_conn.observed_value["probe_status"] == "connection_refused"
+        assert obs_conn.observed_value["probe_reachable"] is False
+        assert "Diagnostic probe connection refused" in obs_conn.error
+
+    # Case B: HTTP 503 response from reachable service (service dependency failure)
+    mock_resp_503 = MagicMock()
+    mock_resp_503.status_code = 503
+    mock_resp_503.json.return_value = {"status": "error", "database": "disconnected"}
+    with patch("httpx.Client.get", return_value=mock_resp_503):
+        obs_503 = tool.execute(service_name="payments-service", endpoint="/health/db")
+        assert obs_503.success is True  # Probe reached service successfully
+        assert obs_503.result["status"] == "unhealthy"
+        assert obs_503.result["is_healthy"] is False
+        assert obs_503.observed_value["status_code"] == 503
+        assert obs_503.observed_value["is_healthy"] is False
+
+
+def test_alerts_tool_query_failure_vs_empty_alerts():
+    """
+    Verify that an alert query returning 0 active alerts is distinguishable
+    from an unavailable or failed Prometheus query.
+    """
+    # Case A: Successful query returning 0 active alerts
+    mock_client_empty = MagicMock()
+    mock_client_empty.query_sync.return_value = PrometheusQueryResult(
+        success=True,
+        status=PrometheusStatus.SUCCESS,
+        query='ALERTS{service="payments-service"}',
+        results=[],
+    )
+    tool_empty = CheckServiceAlertsTool(client=mock_client_empty)
+    obs_empty = tool_empty.execute(service_name="payments-service")
+    assert obs_empty.success is True
+    assert obs_empty.result["status"] == "no_matches"
+    assert obs_empty.observed_value == 0
+    assert obs_empty.error is None
+
+    # Case B: Prometheus unavailable / connection refused
+    mock_client_failed = MagicMock()
+    mock_client_failed.query_sync.return_value = PrometheusQueryResult(
+        success=False,
+        status=PrometheusStatus.UNAVAILABLE,
+        query='ALERTS{service="payments-service"}',
+        results=[],
+        error_message="Connection failed: [WinError 10061] target machine actively refused it",
+    )
+    tool_failed = CheckServiceAlertsTool(client=mock_client_failed)
+    obs_failed = tool_failed.execute(service_name="payments-service")
+    assert obs_failed.success is False
+    assert obs_failed.result["status"] == "unavailable"
+    assert obs_failed.observed_value is None
+    assert "Connection failed" in obs_failed.error
+
+
+def test_service_alias_handling_notification_worker():
+    """
+    Verify that 'notification-worker' is recognized and mapped to 'notification-service'
+    in both CheckServiceHealthTool and CheckServiceAlertsTool.
+    """
+    # 1. Health tool accepts notification-worker
+    health_tool = CheckServiceHealthTool()
+    with patch("httpx.Client.get") as mock_get:
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {"status": "ok", "service": "notification-worker"}
+        mock_get.return_value = mock_resp
+
+        obs_hlth = health_tool.execute(service_name="notification-worker", endpoint="/health")
+        assert obs_hlth.success is True
+        assert obs_hlth.result["service"] == "notification-worker"
+        assert obs_hlth.result["is_healthy"] is True
+
+    # 2. Alerts tool normalizes notification-worker to notification-service
+    mock_client = MagicMock()
+    mock_client.query_sync.return_value = PrometheusQueryResult(
+        success=True,
+        status=PrometheusStatus.SUCCESS,
+        query='ALERTS{service="notification-service"}',
+        results=[],
+    )
+    alerts_tool = CheckServiceAlertsTool(client=mock_client)
+    obs_alrt = alerts_tool.execute(service_name="notification-worker")
+    assert obs_alrt.success is True
+    # Verify the query was made for canonical 'notification-service'
+    mock_client.query_sync.assert_called_once_with(query='ALERTS{service="notification-service"}')
+    assert obs_alrt.result["service"] == "notification-service"
+

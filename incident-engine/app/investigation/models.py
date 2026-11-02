@@ -102,8 +102,19 @@ class DiagnosticToolCall(BaseModel):
     """Invocation request for a restricted read-only diagnostic check."""
     model_config = ConfigDict(extra="allow", populate_by_name=True)
 
-    tool_name: str = Field(..., description="Name of the permitted diagnostic tool to execute")
-    arguments: Dict[str, Any] = Field(default_factory=dict, description="Arguments passed to the diagnostic tool")
+    tool_name: str = Field(
+        ...,
+        description="Name of the permitted diagnostic tool to execute: 'query_prometheus_metric', 'check_service_health', or 'check_service_alerts'"
+    )
+    arguments: Dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Key-value arguments for the chosen tool. MUST NOT be empty. "
+            "For 'check_service_health': {'service_name': str, 'endpoint': '/health' or '/health/db'}. "
+            "For 'check_service_alerts': {'service_name': str}. "
+            "For 'query_prometheus_metric': {'query': str}."
+        )
+    )
 
 
 class DiagnosticObservation(BaseModel):
