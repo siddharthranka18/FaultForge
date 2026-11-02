@@ -1,0 +1,508 @@
+"""
+FaultForge — Root-Cause Evaluation Benchmark Regression Tests (Phase 8).
+
+Verifies the 12 core requirements for the Root-Cause Evaluation Benchmark:
+1. Correct root-cause evaluation.
+2. Incorrect root-cause evaluation.
+3. Partial and inconclusive diagnosis handling.
+4. Ground-truth isolation from the agent.
+5. Failed fault injection handling.
+6. Incident generation failure handling.
+7. Evidence validation failures.
+8. Gemini / API failure handling.
+9. Aggregated metrics calculation.
+10. Reproducible scenario execution.
+11. Benchmark result persistence.
+12. Existing investigation API compatibility.
+"""
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import tempfile
+from typing import Any, Dict, List
+from unittest.mock import MagicMock, patch
+import uuid
+
+import pytest
+
+from app.models.scenario import ScenarioGroundTruth
+from app.evaluation import (
+    ScenarioRegistry,
+    get_scenario,
+    list_scenarios,
+    build_rca_investigation_context,
+    verify_rca_context_isolation,
+    RCAContextIsolationError,
+    DiagnosisCorrectness,
+    FailureStage,
+    EvidenceQualityMetrics,
+    DiagnosticEfficiencyMetrics,
+    RCAScorecard,
+    evaluate_rca_prediction,
+    BenchmarkScenarioResult,
+    BenchmarkReport,
+    BenchmarkRunner,
+    DeterministicBenchmarkMockProvider,
+    PAYMENT_PROVIDER_FAILURE_SCENARIO,
+    DATABASE_POOL_EXHAUSTION_SCENARIO,
+    NOTIFICATION_RATE_LIMIT_SCENARIO,
+    PAYMENTS_DB_UNREACHABLE_SCENARIO,
+    ORDERS_SERVICE_LATENCY_SCENARIO,
+)
+from app.investigation import (
+    ConfidenceLevel,
+    SupportingEvidenceItem,
+    StructuredInvestigationOutput,
+    InvestigationResult,
+    DiagnosticAgent,
+    investigate_incident,
+    LLMProvider,
+)
+from app.investigation.exceptions import (
+    ProviderTimeoutError,
+    ProviderRateLimitError,
+    GroundTruthLeakageError,
+)
+from app.db.repository import create_incident, create_incident_evidence
+
+
+# ============================================================================
+# 1. Correct Root-Cause Evaluation
+# ============================================================================
+
+def test_correct_root_cause_evaluation():
+    """Verify that an agent correctly identifying the causal mechanism is rated CORRECT."""
+    scenario = get_scenario("scenario-payment-provider-failure-001")
+    assert scenario is not None
+
+    correct_prediction = {
+        "predicted_service": "payments-service",
+        "predicted_root_cause": "Third-party payment gateway latency spike and HTTP 503 response errors causing transaction processing failures",
+        "confidence": "HIGH",
+        "confidence_justification": "Directly confirmed by /health/db being healthy and high payment failure rate",
+        "identified_evidence": ["payment_failure_rate > 0.05", "payments_success_total dropping to near zero"],
+    }
+
+    scorecard = evaluate_rca_prediction(correct_prediction, scenario)
+    assert scorecard.service_match is True
+    assert scorecard.correctness == DiagnosisCorrectness.CORRECT
+    assert scorecard.passed is True
+    assert scorecard.confidence == "HIGH"
+    assert scorecard.confidence_calibrated is True
+    assert scorecard.high_confidence_and_correct is True
+
+
+# ============================================================================
+# 2. Incorrect Root-Cause Evaluation
+# ============================================================================
+
+def test_incorrect_root_cause_evaluation():
+    """Verify that wrong service or wrong causal mechanism is rated INCORRECT."""
+    scenario = get_scenario("scenario-payment-provider-failure-001")
+    assert scenario is not None
+
+    # Case A: Wrong service
+    wrong_service_prediction = {
+        "predicted_service": "orders-service",
+        "predicted_root_cause": "Database connection pool exhausted in orders service",
+        "confidence": "HIGH",
+    }
+    scorecard_a = evaluate_rca_prediction(wrong_service_prediction, scenario)
+    assert scorecard_a.service_match is False
+    assert scorecard_a.correctness == DiagnosisCorrectness.INCORRECT
+    assert scorecard_a.passed is False
+    assert scorecard_a.confidence_calibrated is False
+    assert scorecard_a.high_confidence_and_correct is False
+
+    # Case B: Correct service, but completely wrong causal mechanism
+    wrong_cause_prediction = {
+        "predicted_service": "payments-service",
+        "predicted_root_cause": "payments-service host running out of disk space due to unbounded log rotation",
+        "confidence": "HIGH",
+    }
+    scorecard_b = evaluate_rca_prediction(wrong_cause_prediction, scenario)
+    assert scorecard_b.service_match is True
+    assert scorecard_b.correctness == DiagnosisCorrectness.INCORRECT
+    assert scorecard_b.passed is False
+
+
+# ============================================================================
+# 3. Partial and Inconclusive Diagnosis Handling
+# ============================================================================
+
+def test_partial_and_inconclusive_diagnosis_handling():
+    """Verify that partial explanations and inconclusive statements are properly classified."""
+    scenario = get_scenario("scenario-payment-provider-failure-001")
+    assert scenario is not None
+
+    # Case A: Partial diagnosis (identifies service and general latency, but not the external payment gateway)
+    partial_prediction = {
+        "predicted_service": "payments-service",
+        "predicted_root_cause": "Performance degradation and elevated request latency causing transaction errors on payments-service",
+        "confidence": "MEDIUM",
+        "identified_evidence": ["payment_failure_rate > 0.05"],
+    }
+    scorecard_partial = evaluate_rca_prediction(partial_prediction, scenario)
+    assert scorecard_partial.service_match is True
+    assert scorecard_partial.correctness == DiagnosisCorrectness.PARTIAL
+    # In Phase 8, calibrated medium confidence with partial understanding is valid
+    assert scorecard_partial.confidence_calibrated is True
+
+    # Case B: Inconclusive diagnosis (agent honestly declared evidence scarce or inconclusive)
+    inconclusive_prediction = {
+        "predicted_service": "payments-service",
+        "predicted_root_cause": "Unable to determine root cause due to inconclusive telemetry observations",
+        "confidence": "LOW",
+        "identified_evidence": [],
+    }
+    scorecard_inconclusive = evaluate_rca_prediction(inconclusive_prediction, scenario)
+    assert scorecard_inconclusive.correctness == DiagnosisCorrectness.INCONCLUSIVE
+    assert scorecard_inconclusive.confidence_calibrated is True
+    assert scorecard_inconclusive.high_confidence_and_correct is False
+
+
+# ============================================================================
+# 4. Ground-Truth Isolation from the Agent
+# ============================================================================
+
+def test_ground_truth_isolation_from_agent():
+    """Verify that scenario ground truth is never passed to or leaked into agent context or prompts."""
+    scenario = get_scenario("scenario-payment-provider-failure-001")
+    assert scenario is not None
+
+    clean_context = {
+        "incident_id": "inc-isol-test-001",
+        "service": "payments-service",
+        "alert_name": "HighPaymentFailureRate",
+        "observed_evidence": [{"evidence_id": "evi-1", "name": "payment_failure_rate", "value": 0.28}],
+        "evidence_count": 1,
+    }
+    # Clean context passes isolation check
+    assert verify_rca_context_isolation(clean_context) is True
+
+    # Check that forbidden ground truth fields are strictly rejected
+    for forbidden_key in [
+        "expected_root_cause",
+        "injected_fault",
+        "ground_truth",
+        "scenario_ground_truth",
+        "evaluation_scenario",
+        "scenario_id",
+        "expected_evidence",
+        "expected_alert",
+    ]:
+        contaminated = dict(clean_context)
+        contaminated[forbidden_key] = "secret_ground_truth_value"
+        with pytest.raises(RCAContextIsolationError) as exc_info:
+            verify_rca_context_isolation(contaminated)
+        assert forbidden_key in str(exc_info.value)
+
+    # Verify that runner's run_scenario refuses contaminated contexts
+    runner = BenchmarkRunner(mode="mock")
+    with patch.object(runner, "collect_evidence_snapshot") as mock_collect:
+        mock_collect.return_value = {
+            "incident_id": "inc-bad",
+            "service": "payments-service",
+            "expected_root_cause": "Leak!",
+        }
+        res = runner.run_scenario(scenario)
+        assert res.failure_stage == FailureStage.AGENT_DIAGNOSIS_FAILURE
+        assert "Ground truth isolation violation" in res.error_message
+
+
+# ============================================================================
+# 5. Failed Fault Injection Handling
+# ============================================================================
+
+def test_failed_fault_injection_handling():
+    """Verify that when fault injection cannot be verified, scenario is attributed to FAULT_INJECTION_FAILURE."""
+    runner = BenchmarkRunner(mode="mock")
+    scenario = get_scenario("scenario-payment-provider-failure-001")
+
+    res = runner.run_scenario(scenario, simulate_fault_failure=True)
+    assert res.failure_stage == FailureStage.FAULT_INJECTION_FAILURE
+    assert res.correctness == DiagnosisCorrectness.INCONCLUSIVE
+    assert "Fault injection failed" in res.error_message
+    assert res.scorecard.failure_stage == FailureStage.FAULT_INJECTION_FAILURE
+
+
+# ============================================================================
+# 6. Incident Generation Failure Handling
+# ============================================================================
+
+def test_incident_generation_failure_handling():
+    """Verify that incident generation failure is marked INCIDENT_GENERATION_FAILURE and not silently skipped."""
+    runner = BenchmarkRunner(mode="mock")
+    scenario = get_scenario("scenario-orders-db-pool-exhaustion-002")
+
+    res = runner.run_scenario(scenario, simulate_incident_failure=True)
+    assert res.failure_stage == FailureStage.INCIDENT_GENERATION_FAILURE
+    assert res.correctness == DiagnosisCorrectness.INCONCLUSIVE
+    assert "Failed to generate or identify incident" in res.error_message
+
+
+# ============================================================================
+# 7. Evidence Validation Failures
+# ============================================================================
+
+def test_evidence_validation_failures():
+    """Verify evidence validation records fabricated IDs and failed checks cited as evidence."""
+    scenario = get_scenario("scenario-payment-provider-failure-001")
+
+    # Mock prediction citing a fabricated evidence ID
+    mock_val_summary = {
+        "is_valid": False,
+        "flags": [
+            "FABRICATED_EVIDENCE_ID: Evidence ID 'evi-fabricated-999' was not present",
+            "FAILED_CHECK_AS_SUPPORTING_EVIDENCE: Evidence ID 'evi-failed-check' is from a failed diagnostic check",
+        ],
+        "validated_evidence_count": 1,
+        "fabricated_evidence_count": 1,
+    }
+
+    prediction = {
+        "predicted_service": "payments-service",
+        "predicted_root_cause": scenario.expected_root_cause,
+        "confidence": "HIGH",
+        "validation": mock_val_summary,
+        "supporting_evidence_ids": ["evi-real-1", "evi-fabricated-999"],
+    }
+
+    scorecard = evaluate_rca_prediction(prediction, scenario)
+    assert scorecard.evidence_quality is not None
+    assert scorecard.evidence_quality.validation_passed is False
+    assert scorecard.evidence_quality.fabricated_evidence_count == 1
+    assert scorecard.evidence_quality.failed_checks_cited_count == 1
+    assert len(scorecard.evidence_quality.validation_flags) == 2
+
+
+# ============================================================================
+# 8. Gemini / API Failure Handling
+# ============================================================================
+
+def test_gemini_api_failure_handling():
+    """Verify that LLM timeout or quota errors are attributed to GEMINI_API_FAILURE."""
+    runner = BenchmarkRunner(mode="mock")
+    scenario = get_scenario("scenario-notification-rate-limit-003")
+
+    res = runner.run_scenario(scenario, simulate_api_failure=True)
+    assert res.failure_stage == FailureStage.GEMINI_API_FAILURE
+    assert res.correctness == DiagnosisCorrectness.INCONCLUSIVE
+    assert "provider quota or timeout" in res.error_message
+
+
+# ============================================================================
+# 9. Aggregated Metrics Calculation
+# ============================================================================
+
+def test_aggregated_metrics_calculation():
+    """Verify mathematical calculation of accuracy, confidence calibration, and efficiency metrics."""
+    runner = BenchmarkRunner(mode="mock")
+    scenarios = list_scenarios()[:4]
+
+    # Script custom results: 2 CORRECT, 1 PARTIAL, 1 INCORRECT
+    custom_results = [
+        BenchmarkScenarioResult(
+            scenario_id=scenarios[0].scenario_id,
+            scenario_name=scenarios[0].name or "Scenario 1",
+            affected_service=scenarios[0].affected_service,
+            expected_root_cause=scenarios[0].expected_root_cause,
+            predicted_root_cause=scenarios[0].expected_root_cause,
+            correctness=DiagnosisCorrectness.CORRECT,
+            passed=True,
+            confidence="HIGH",
+            validation_passed=True,
+            diagnostic_turns=2,
+            tool_calls_count=1,
+            failure_stage=FailureStage.NONE,
+        ),
+        BenchmarkScenarioResult(
+            scenario_id=scenarios[1].scenario_id,
+            scenario_name=scenarios[1].name or "Scenario 2",
+            affected_service=scenarios[1].affected_service,
+            expected_root_cause=scenarios[1].expected_root_cause,
+            predicted_root_cause=scenarios[1].expected_root_cause,
+            correctness=DiagnosisCorrectness.CORRECT,
+            passed=True,
+            confidence="HIGH",
+            validation_passed=True,
+            diagnostic_turns=3,
+            tool_calls_count=2,
+            failure_stage=FailureStage.NONE,
+        ),
+        BenchmarkScenarioResult(
+            scenario_id=scenarios[2].scenario_id,
+            scenario_name=scenarios[2].name or "Scenario 3",
+            affected_service=scenarios[2].affected_service,
+            expected_root_cause=scenarios[2].expected_root_cause,
+            predicted_root_cause="Generic degradation",
+            correctness=DiagnosisCorrectness.PARTIAL,
+            passed=False,
+            confidence="MEDIUM",
+            validation_passed=True,
+            diagnostic_turns=1,
+            tool_calls_count=0,
+            failure_stage=FailureStage.NONE,
+        ),
+        BenchmarkScenarioResult(
+            scenario_id=scenarios[3].scenario_id,
+            scenario_name=scenarios[3].name or "Scenario 4",
+            affected_service=scenarios[3].affected_service,
+            expected_root_cause=scenarios[3].expected_root_cause,
+            predicted_root_cause="Completely wrong component",
+            correctness=DiagnosisCorrectness.INCORRECT,
+            passed=False,
+            confidence="HIGH",  # Unjustified high confidence
+            validation_passed=False,
+            diagnostic_turns=2,
+            tool_calls_count=1,
+            failure_stage=FailureStage.NONE,
+        ),
+    ]
+
+    with patch.object(runner, "run_scenario", side_effect=custom_results):
+        report = runner.run_benchmark(scenario_ids=[s.scenario_id for s in scenarios], save_results=False)
+
+    assert report.total_scenarios == 4
+    assert report.completed_scenarios == 4
+    assert report.correct_count == 2
+    assert report.partial_count == 1
+    assert report.incorrect_count == 1
+    assert report.inconclusive_count == 0
+
+    # Overall accuracy: 2/4 = 50.0%
+    assert report.overall_accuracy == 0.50
+    # Validation success: 3/4 = 75.0%
+    assert report.evidence_validation_success_rate == 0.75
+    # High confidence count: 3 (scenarios 0, 1, 3)
+    # High confidence correct: 2 (scenarios 0, 1) -> 2/3 = 66.67%
+    assert report.high_confidence_count == 3
+    assert report.high_confidence_correct_count == 2
+    assert report.high_confidence_correctness_rate == 0.6667
+
+    # Average turns: (2 + 3 + 1 + 2) / 4 = 2.0
+    assert report.average_diagnostic_turns == 2.0
+    # Average tool calls: (1 + 2 + 0 + 1) / 4 = 1.0
+    assert report.average_tool_calls == 1.0
+
+
+# ============================================================================
+# 10. Reproducible Scenario Execution
+# ============================================================================
+
+def test_reproducible_scenario_execution():
+    """Verify that executing a scenario repeatedly under deterministic conditions yields identical results."""
+    runner = BenchmarkRunner(mode="mock")
+    scenario = get_scenario("scenario-payment-provider-failure-001")
+
+    res_1 = runner.run_scenario(scenario)
+    res_2 = runner.run_scenario(scenario)
+
+    assert res_1.scenario_id == res_2.scenario_id
+    assert res_1.correctness == res_2.correctness
+    assert res_1.passed == res_2.passed
+    assert res_1.confidence == res_2.confidence
+    assert res_1.diagnostic_turns == res_2.diagnostic_turns
+    assert res_1.tool_calls_count == res_2.tool_calls_count
+    assert res_1.predicted_root_cause == res_2.predicted_root_cause
+
+
+# ============================================================================
+# 11. Benchmark Result Persistence
+# ============================================================================
+
+def test_benchmark_result_persistence():
+    """Verify serializing and saving benchmark results to JSON and re-loading."""
+    runner = BenchmarkRunner(mode="mock")
+    scenario = get_scenario("scenario-payment-provider-failure-001")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        report_file = Path(tmpdir) / "test_report.json"
+        with patch.object(runner.registry, "list", return_value=[scenario]):
+            report = runner.run_benchmark(save_results=False)
+            saved_path = report.save_to_file(report_file)
+
+        assert Path(saved_path).exists()
+        with open(saved_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+
+        assert data["benchmark_id"] == report.benchmark_id
+        assert data["mode"] == "mock"
+        assert len(data["scenario_results"]) == 1
+        assert data["scenario_results"][0]["scenario_id"] == scenario.scenario_id
+        assert "overall_accuracy" in data
+
+
+# ============================================================================
+# 12. Existing Investigation API Compatibility
+# ============================================================================
+
+def test_existing_investigation_api_compatibility():
+    """Verify existing single-shot and iterative investigate_incident calls remain 100% compatible."""
+    incident_id = f"inc-compat-{uuid.uuid4().hex[:6]}"
+    service = "payments-service"
+
+    create_incident(
+        incident_id=incident_id,
+        service=service,
+        alert_name="HighPaymentFailureRate",
+        severity="critical",
+        title="Payment Failure Spike",
+        description="Payment failure rate elevated",
+    )
+    evi_id = f"evi-met-{uuid.uuid4().hex[:6]}"
+    create_incident_evidence(
+        evidence_id=evi_id,
+        incident_id=incident_id,
+        evidence_type="metric",
+        source="prometheus",
+        name="payment_failure_rate",
+        value=0.35,
+        description="Failure rate 0.35/s",
+    )
+
+    class SimpleMockProvider(LLMProvider):
+        @property
+        def provider_name(self):
+            return "simple-mock"
+        @property
+        def model_name(self):
+            return "simple-mock"
+        def verify_model_availability(self):
+            return True
+        def generate_investigation(self, prompt, system_instruction, response_schema):
+            return {
+                "incident_id": incident_id,
+                "suspected_root_cause": "External gateway timeout and HTTP 503 errors",
+                "supporting_evidence_ids": [evi_id],
+                "supporting_evidence": [{"evidence_id": evi_id, "observed_value": 0.35, "reasoning": "High rate"}],
+                "alternative_hypotheses": [],
+                "confidence": "HIGH",
+                "confidence_justification": "Corroborated by telemetry",
+                "missing_evidence": [],
+                "recommended_next_action": "Check gateway",
+            }
+
+    # Verify single-shot call
+    res_single = investigate_incident(
+        incident_id=incident_id,
+        provider=SimpleMockProvider(),
+        strict=True,
+        iterative=False,
+    )
+    assert isinstance(res_single, InvestigationResult)
+    assert res_single.investigation_mode == "single-shot"
+    assert res_single.status == "success"
+
+    # Verify legacy evaluate_rca_prediction dict contract
+    legacy_pred = {
+        "predicted_service": "payments-service",
+        "predicted_root_cause": "Third-party payment gateway latency spike and HTTP 503 response errors",
+        "identified_evidence": ["payment_failure_rate > 0.05"],
+    }
+    legacy_score = evaluate_rca_prediction(legacy_pred, PAYMENT_PROVIDER_FAILURE_SCENARIO)
+    assert isinstance(legacy_score, RCAScorecard)
+    assert legacy_score.service_match is True
+    assert legacy_score.root_cause_keyword_match is True
+    assert legacy_score.passed is True

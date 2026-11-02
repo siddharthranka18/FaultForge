@@ -42,6 +42,8 @@ PAYMENT_PROVIDER_FAILURE_SCENARIO = ScenarioGroundTruth(
         "difficulty": "medium",
         "deterministic": True,
         "tags": ["payments", "third-party", "gateway", "outage"],
+        "required_keywords": ["payment", "gateway"],
+        "partial_keywords": ["timeout", "latency", "external", "third-party", "provider", "503"],
     },
 )
 
@@ -78,6 +80,8 @@ DATABASE_POOL_EXHAUSTION_SCENARIO = ScenarioGroundTruth(
         "difficulty": "medium",
         "deterministic": True,
         "tags": ["orders", "postgres", "connection_pool"],
+        "required_keywords": ["database", "pool"],
+        "partial_keywords": ["database", "connection", "postgres", "pool"],
     },
 )
 
@@ -113,6 +117,153 @@ NOTIFICATION_RATE_LIMIT_SCENARIO = ScenarioGroundTruth(
         "difficulty": "easy",
         "deterministic": True,
         "tags": ["notification", "rate_limit", "retries"],
+        "required_keywords": ["rate", "limit"],
+        "partial_keywords": ["notification", "provider", "retries", "throttl"],
+    },
+)
+
+# 4. Deterministic Postgres Database Down / Unreachable Scenario
+PAYMENTS_DB_UNREACHABLE_SCENARIO = ScenarioGroundTruth(
+    scenario_id="scenario-payments-db-unreachable-004",
+    name="Postgres Database Unreachable for Payments Service",
+    description=(
+        "Simulates PostgreSQL database port or network connectivity failure. "
+        "The payments service health check /health/db fails with connection refused."
+    ),
+    injected_fault={
+        "fault_type": "database_connectivity",
+        "target": "postgres_database",
+        "port": 5432,
+        "error": "connection_refused",
+        "description": "PostgreSQL database port unreachable or connection refused on payments DB health check",
+    },
+    affected_service="payments-service",
+    expected_root_cause=(
+        "PostgreSQL database connectivity failure or connection refused on payments-service DB health probe"
+    ),
+    expected_alert="HighPaymentFailureRate",
+    expected_evidence=[
+        "payment_failure_rate > 0.05",
+        "payment_failures_total increasing",
+        "health_check_db connection refused",
+    ],
+    created_at=datetime(2026, 1, 15, 12, 0, 0, tzinfo=timezone.utc),
+    metadata={
+        "category": "database_connectivity",
+        "severity": "critical",
+        "difficulty": "medium",
+        "deterministic": True,
+        "tags": ["payments", "database", "postgres", "connectivity"],
+        "required_keywords": ["database", "postgres"],
+        "partial_keywords": ["database", "connection", "unreachable", "postgres"],
+    },
+)
+
+# 5. Deterministic Orders Service Elevated Latency / Gateway Timeout Scenario
+ORDERS_SERVICE_LATENCY_SCENARIO = ScenarioGroundTruth(
+    scenario_id="scenario-orders-service-latency-005",
+    name="Elevated Order Processing Latency and Gateway Timeout",
+    description=(
+        "Simulates high internal processing delays in orders-service exceeding client timeout thresholds, "
+        "causing request timeouts and high order failure rates."
+    ),
+    injected_fault={
+        "fault_type": "elevated_latency",
+        "target": "orders_processing_pipeline",
+        "delay_ms": 6000,
+        "description": "Severe order processing latency inducing client-side request timeout",
+    },
+    affected_service="orders-service",
+    expected_root_cause=(
+        "Elevated internal processing latency and gateway timeouts during order creation"
+    ),
+    expected_alert="HighOrderFailureRate",
+    expected_evidence=[
+        "order_failure_rate > 0.05",
+        "orders_failed_total increasing",
+        "order_latency_p99 elevated",
+    ],
+    created_at=datetime(2026, 1, 15, 12, 0, 0, tzinfo=timezone.utc),
+    metadata={
+        "category": "performance_degradation",
+        "severity": "critical",
+        "difficulty": "easy",
+        "deterministic": True,
+        "tags": ["orders", "latency", "timeout"],
+        "required_keywords": ["latency", "timeout"],
+        "partial_keywords": ["slow", "delay", "latency", "timeout"],
+    },
+)
+
+# 6. Deterministic Notification Background Worker Crash Scenario
+NOTIFICATION_WORKER_CRASH_SCENARIO = ScenarioGroundTruth(
+    scenario_id="scenario-notification-worker-crash-006",
+    name="Notification Worker Thread Termination / Crash",
+    description=(
+        "Simulates worker loop unhandled exception leading to consumer termination "
+        "and inability to process notifications."
+    ),
+    injected_fault={
+        "fault_type": "process_crash",
+        "target": "notification_worker_loop",
+        "exit_code": 1,
+        "description": "Worker loop unhandled exception leading to consumer termination",
+    },
+    affected_service="notification-service",
+    expected_root_cause=(
+        "Notification worker thread crash or unhandled exception stopping message consumption"
+    ),
+    expected_alert="HighNotificationFailureRate",
+    expected_evidence=[
+        "notification_failure_rate > 0.05",
+        "notifications_failed_total increasing",
+        "service_health failure",
+    ],
+    created_at=datetime(2026, 1, 15, 12, 0, 0, tzinfo=timezone.utc),
+    metadata={
+        "category": "process_failure",
+        "severity": "critical",
+        "difficulty": "medium",
+        "deterministic": True,
+        "tags": ["notification", "worker", "crash", "thread"],
+        "required_keywords": ["worker", "crash"],
+        "partial_keywords": ["worker", "process", "exception", "failure"],
+    },
+)
+
+# 7. Deterministic Redis Queue Backlog / Processing Starvation Scenario
+REDIS_QUEUE_BACKLOG_SCENARIO = ScenarioGroundTruth(
+    scenario_id="scenario-redis-queue-backlog-007",
+    name="Redis Queue Saturation and Message Processing Backlog",
+    description=(
+        "Simulates extreme message queue depth buildup in Redis notification queue, "
+        "causing processing starvation and worker retry exhaustion."
+    ),
+    injected_fault={
+        "fault_type": "queue_backlog",
+        "target": "redis_notification_queue",
+        "queue_length": 5000,
+        "description": "Redis job queue congestion causing message processing starvation",
+    },
+    affected_service="notification-service",
+    expected_root_cause=(
+        "Redis message queue saturation and backlog causing notification processing starvation and retry exhaustion"
+    ),
+    expected_alert="ExcessiveNotificationRetries",
+    expected_evidence=[
+        "notification_retry_rate > 0.1",
+        "notification_retries_total increasing",
+        "redis_queue_length > 1000",
+    ],
+    created_at=datetime(2026, 1, 15, 12, 0, 0, tzinfo=timezone.utc),
+    metadata={
+        "category": "queue_congestion",
+        "severity": "warning",
+        "difficulty": "medium",
+        "deterministic": True,
+        "tags": ["notification", "redis", "queue", "backlog"],
+        "required_keywords": ["redis", "queue"],
+        "partial_keywords": ["redis", "queue", "backlog", "congestion"],
     },
 )
 
@@ -125,10 +276,14 @@ class ScenarioRegistry:
 
     def __init__(self):
         self._scenarios: Dict[str, ScenarioGroundTruth] = {}
-        # Pre-register default benchmark scenarios
+        # Pre-register default benchmark scenarios (representing 7 realistic failure modes)
         self.register(PAYMENT_PROVIDER_FAILURE_SCENARIO)
         self.register(DATABASE_POOL_EXHAUSTION_SCENARIO)
         self.register(NOTIFICATION_RATE_LIMIT_SCENARIO)
+        self.register(PAYMENTS_DB_UNREACHABLE_SCENARIO)
+        self.register(ORDERS_SERVICE_LATENCY_SCENARIO)
+        self.register(NOTIFICATION_WORKER_CRASH_SCENARIO)
+        self.register(REDIS_QUEUE_BACKLOG_SCENARIO)
 
     def register(self, scenario: ScenarioGroundTruth) -> None:
         """Register or update a benchmark scenario."""
