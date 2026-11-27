@@ -21,6 +21,16 @@ groups:
           summary: "High payment failure rate detected"
           description: "Payment failure rate is {{ $value | printf \"%.2f\" }} failures/s (threshold > 0.05/s)."
 
+      - alert: PaymentDatabaseUnreachable
+        expr: payment_database_up{job="payments-service"} == 0
+        for: 15s
+        labels:
+          severity: critical
+          service: payments-service
+        annotations:
+          summary: "Payments service database probe failed"
+          description: "Payments service could not connect to or query its configured database."
+
       - alert: HighNotificationFailureRate
         expr: rate(notifications_failed_total[1m]) > 0.05
         for: 15s

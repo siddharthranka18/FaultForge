@@ -1,0 +1,42 @@
+{
+  "date": "2026-11-27",
+  "baseline_commit": "9a97eee",
+  "incident_schema": "payment_gateway_smoke_20261127",
+  "model": "gemini-3.5-flash-lite",
+  "gateway": "Local HTTP fixture, no production provider involved",
+  "alert": "HighPaymentFailureRate",
+  "cases": [
+    {
+      "case": "generic",
+      "incident_id": "inc-payments-service-20261127142720-79e98d",
+      "failed_payment_ids": [48, 49, 50, 51, 52, 53, 54, 55],
+      "gateway_503_estimated_count_in_one_minute": 0,
+      "gateway_evidence_id": "evi-metric-20261127142723-3cd3bc",
+      "diagnosis": "INCONCLUSIVE",
+      "confidence": "LOW",
+      "evaluator_correctness": "INCONCLUSIVE",
+      "evaluator_granted_causal_credit": false,
+      "recovery_payment_id": 56,
+      "prometheus_alert_cleared": true,
+      "incident_status": "RESOLVED",
+      "smoke_case_passed": true
+    },
+    {
+      "case": "gateway-503",
+      "incident_id": "inc-payments-service-20261127142843-e2e416",
+      "failed_payment_ids": [57, 58, 59, 60, 61, 62, 63, 64],
+      "gateway_503_estimated_count_in_one_minute": 8.317992544776798,
+      "gateway_evidence_id": "evi-metric-20261127142846-a22887",
+      "diagnosis": "External payment gateway service degradation/outage returning HTTP 503 errors",
+      "confidence": "HIGH",
+      "diagnosis_cited_gateway_evidence": true,
+      "evaluator_correctness": "CORRECT",
+      "evaluator_granted_causal_credit": true,
+      "recovery_payment_id": 65,
+      "prometheus_alert_cleared": true,
+      "incident_status": "RESOLVED",
+      "smoke_case_passed": true
+    }
+  ],
+  "automated_tests": {"incident_engine_passed": 163, "payment_service_passed": 4}
+}

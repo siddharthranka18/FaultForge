@@ -86,6 +86,16 @@ def get_metric_queries_for_incident(service: str, alert_name: str) -> List[Metri
                 is_rate=True,
             ),
             MetricQueryDefinition(
+                name="payment_gateway_503_responses_1m",
+                query='increase(payment_gateway_responses_total{job="payments-service",status_code="503"}[1m])',
+                description="Estimated count of HTTP 503 responses received by payments-service from its gateway in the last minute",
+            ),
+            MetricQueryDefinition(
+                name="payment_database_up",
+                query='payment_database_up{job="payments-service"}',
+                description="Result of the payments service database probe (1 = reachable, 0 = probe failed)",
+            ),
+            MetricQueryDefinition(
                 name="service_up",
                 query='up{job="payments-service"}',
                 description="Payments scrape status (1 = succeeded, 0 = failed)",
@@ -147,6 +157,11 @@ def get_metric_queries_for_incident(service: str, alert_name: str) -> List[Metri
                 query="rate(notification_retries_total[1m])",
                 description="Per-second notification retry rate over 1-minute window",
                 is_rate=True,
+            ),
+            MetricQueryDefinition(
+                name="notification_provider_429_responses_1m",
+                query='increase(notification_provider_responses_total{job="notification-service",status_code="429"}[1m])',
+                description="Estimated count of HTTP 429 responses received by the notification worker from its provider in the last minute",
             ),
             MetricQueryDefinition(
                 name="service_up",

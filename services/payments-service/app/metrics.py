@@ -1,4 +1,4 @@
-from prometheus_client import Counter
+from prometheus_client import Counter, Gauge
 
 payments_created_total = Counter(
     "payments_created_total",
@@ -23,4 +23,16 @@ payments_success_total = Counter(
 payment_failures_total = Counter(
     "payment_failures_total",
     "Total number of payment processing failures",
+)
+
+payment_gateway_responses_total = Counter(
+    "payment_gateway_responses_total",
+    "HTTP responses received from the configured payment gateway",
+    ["status_code"],
+)
+payment_gateway_responses_total.labels(status_code="503")
+
+payment_database_up = Gauge(
+    "payment_database_up",
+    "Whether the payments service can connect to and query its database (1 = reachable, 0 = probe failed)",
 )

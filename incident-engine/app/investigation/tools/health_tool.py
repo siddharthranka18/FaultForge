@@ -175,6 +175,12 @@ class CheckServiceHealthTool(DiagnosticTool):
                     "is_healthy": is_ok,
                     "latency_ms": latency_ms,
                 }
+                if endpoint == "/health/db" and isinstance(payload, dict):
+                    report = payload.get("detail", payload)
+                    if isinstance(report, dict) and report.get("service") == canonical_service:
+                        database_status = report.get("database")
+                        if database_status in ("connected", "unreachable"):
+                            observed_value["database_status"] = database_status
                 success = True
                 error_msg = None if is_ok else f"Service returned HTTP {resp.status_code}"
 

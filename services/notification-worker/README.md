@@ -217,3 +217,9 @@ Tests use mocks and do not require live Redis or PostgreSQL.
 | Worker logs `Redis unavailable` | Redis unreachable | Check `REDIS_HOST`/`REDIS_PORT` |
 | Job stuck in `PROCESSING` | Worker crashed mid-job | Worker will resume on restart |
 | `FAILED retry_count=3` | Provider failure exhausted retries | Check `SIMULATE_PROVIDER_FAILURE` |
+
+### Local provider rate-limit test
+
+From the repository root, start the loopback fixture with `python scripts/run_payment_gateway_fixture.py --port 18006 --endpoint /notifications --failure-status 429`. Set `NOTIFICATION_PROVIDER_URL=http://127.0.0.1:18006/notifications` for the worker. Use a dedicated `REDIS_QUEUE` and share a fresh `PROMETHEUS_MULTIPROC_DIR` between the worker and API. Leave notification failure simulation disabled so the worker actually calls the fixture.
+
+POST to the fixture's `/control/fail` endpoint to start returning HTTP `429`. The worker sends retryable jobs back to Redis and marks exhausted jobs `FAILED` in PostgreSQL. Prometheus records the real responses in `notification_provider_responses_total{status_code="429"}`. POST to `/control/recover` and submit a fresh job to verify delivery. Previously exhausted jobs retain their `FAILED` status.

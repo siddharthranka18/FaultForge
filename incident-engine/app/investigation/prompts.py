@@ -11,6 +11,13 @@ CAUSAL_DIAGNOSIS_INSTRUCTION = (
     "Treat alert names, elevated failure counts or rates, and latency spikes as observed symptoms. "
     "Identify a cause only when a specific observation supports a mechanism that explains the symptom. "
     "If evidence does not establish a cause, set suspected_root_cause to 'INCONCLUSIVE' and confidence to 'LOW'. "
+    "For payment failures, a positive payment_gateway_503_responses_1m observation shows the payment service received HTTP 503 responses from its gateway. "
+    "Cite that observation if it supports the diagnosis. A zero count or absent series cannot support a gateway failure claim. "
+    "If payment failures and a healthy database are the only evidence, return INCONCLUSIVE with LOW confidence and list gateway and application errors as hypotheses. "
+    "For PaymentDatabaseUnreachable, check payments-service /health/db and cite its actual HTTP 503 response with database_status='unreachable'. "
+    "If the HTTP probe never reaches the service, report that gap separately from database connectivity. "
+    "For excessive notification retries, a positive notification_provider_429_responses_1m observation shows the worker received HTTP 429 from its provider. "
+    "Cite it to support provider throttling. A retry spike alone cannot identify provider rate limiting. "
     "Describe the observed symptoms in confidence_justification and identify missing checks in missing_evidence.\n"
 )
 

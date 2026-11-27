@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from enum import Enum
 import json
+import math
 from typing import Any, Dict, List, Optional, Union
 from pydantic import BaseModel, Field, ConfigDict
 
@@ -83,6 +84,11 @@ class RCAScorecard(BaseModel):
 
 def _matches_causal_observation(record: Dict[str, Any], rule: Dict[str, Any]) -> bool:
     for field, expected in rule.items():
+        if field == "value_above":
+            value = record.get("value")
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= expected:
+                return False
+            continue
         observed = record.get(field)
         if isinstance(expected, dict):
             if not isinstance(observed, dict) or any(
@@ -239,7 +245,9 @@ def evaluate_rca_prediction(
     matched_words = [w for w in key_words if w in pred_rc]
     keyword_match = len(matched_words) >= min(2, len(key_words)) if key_words else False
 
-    causal_evidence = metadata.get("causal_evidence")
+    causal_rules = metadata.get("causal_evidence") or []
+    if isinstance(causal_rules, dict):
+        causal_rules = [causal_rules]
     cited_ids = set(pred_dict.get("supporting_evidence_ids") or [])
     for citation in pred_dict.get("supporting_evidence") or []:
         citation_id = citation.get("evidence_id") if isinstance(citation, dict) else getattr(citation, "evidence_id", None)
@@ -249,10 +257,10 @@ def evaluate_rca_prediction(
         validation_summary.get("is_valid") is False if isinstance(validation_summary, dict)
         else getattr(validation_summary, "is_valid", None) is False
     )
-    causal_support = bool(causal_evidence) and not validation_failed and any(
+    causal_support = bool(causal_rules) and not validation_failed and any(
         record.get("evidence_id") in cited_ids
         and (record.get("metadata") or {}).get("success") is not False
-        and _matches_causal_observation(record, causal_evidence)
+        and any(_matches_causal_observation(record, rule) for rule in causal_rules)
         for record in observed_evidence or []
     )
     missing_causal_support = False
@@ -270,7 +278,7 @@ def evaluate_rca_prediction(
         else:
             has_required_match = keyword_match
 
-        if has_required_match and causal_evidence and not causal_support:
+        if has_required_match and causal_rules and not causal_support:
             correctness = DiagnosisCorrectness.INCONCLUSIVE
             missing_causal_support = True
         elif has_required_match and not all(term in pred_rc for term in metadata.get("causal_claim_keywords", [])):

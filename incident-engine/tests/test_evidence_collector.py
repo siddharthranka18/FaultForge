@@ -107,7 +107,19 @@ def test_payment_incident_evidence_collection_mocked(mock_prometheus_client):
                     )
                 ],
             )
-        elif "up" in query:
+        elif query == 'payment_database_up{job="payments-service"}':
+            return PrometheusQueryResult(
+                success=True,
+                status=PrometheusStatus.SUCCESS,
+                query=query,
+                result_type="vector",
+                results=[PrometheusMetricSeries(
+                    metric={"__name__": "payment_database_up", "job": "payments-service"},
+                    value=0.0,
+                    timestamp=1791608000.0,
+                )],
+            )
+        elif query == 'up{job="payments-service"}':
             return PrometheusQueryResult(
                 success=True,
                 status=PrometheusStatus.SUCCESS,
@@ -137,12 +149,12 @@ def test_payment_incident_evidence_collection_mocked(mock_prometheus_client):
 
     assert result.success is True
     assert result.incident_id == incident_id
-    assert result.collected_count == 5
-    assert len(result.evidence) == 5
+    assert result.collected_count == 6
+    assert len(result.evidence) == 6
 
     # Check database persistence
     db_records = get_evidence_by_incident_id(incident_id)
-    assert len(db_records) == 5
+    assert len(db_records) == 6
 
     record_names = {r["name"] for r in db_records}
     assert "payment_failures_total" in record_names
@@ -150,6 +162,7 @@ def test_payment_incident_evidence_collection_mocked(mock_prometheus_client):
     assert "payments_success_total" in record_names
     assert "payment_failure_rate" in record_names
     assert "service_up" in record_names
+    assert next(r["value"] for r in db_records if r["name"] == "payment_database_up") == 0.0
 
     # Check that metadata and source are preserved
     for r in db_records:

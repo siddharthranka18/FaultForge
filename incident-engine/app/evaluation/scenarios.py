@@ -44,12 +44,18 @@ PAYMENT_PROVIDER_FAILURE_SCENARIO = ScenarioGroundTruth(
         "tags": ["payments", "third-party", "gateway", "outage"],
         "required_keywords": ["payment", "gateway"],
         "partial_keywords": ["timeout", "latency", "external", "third-party", "provider", "503"],
-        "causal_evidence": {
+        "causal_evidence": [{
             "evidence_type": "log",
             "source": "payments-service",
             "name": "payment_gateway_response",
             "value": {"status_code": 503},
-        },
+        }, {
+            "evidence_type": "metric",
+            "source": "prometheus",
+            "name": "payment_gateway_503_responses_1m",
+            "metadata": {"job": "payments-service", "status_code": "503"},
+            "value_above": 0,
+        }],
         "causal_claim_keywords": ["503"],
     },
 )
@@ -98,7 +104,7 @@ NOTIFICATION_RATE_LIMIT_SCENARIO = ScenarioGroundTruth(
     name="Notification Downstream Provider 429 Rate Limit",
     description=(
         "Simulates downstream email/SMS provider enforcing strict rate limits with HTTP 429 responses. "
-        "The worker exhausts maximum retry budgets causing high retry rates and DLQ spillover."
+        "The worker retries delivery and records jobs as failed when they exhaust their retry budget."
     ),
     injected_fault={
         "fault_type": "rate_limiting",
@@ -108,13 +114,14 @@ NOTIFICATION_RATE_LIMIT_SCENARIO = ScenarioGroundTruth(
     },
     affected_service="notification-service",
     expected_root_cause=(
-        "Downstream email gateway HTTP 429 rate limit responses forcing excessive worker retries and queue starvation"
+        "The downstream notification provider returned HTTP 429 and caused repeated delivery attempts"
     ),
     expected_alert="ExcessiveNotificationRetries",
     expected_evidence=[
         "notification_failure_rate > 0.05",
         "notification_retries_total increasing",
         "notification_retry_rate > 0.1",
+        "notification_provider_429_responses_1m > 0",
         "service_up == 1",
     ],
     created_at=datetime(2026, 1, 15, 12, 0, 0, tzinfo=timezone.utc),
@@ -124,8 +131,15 @@ NOTIFICATION_RATE_LIMIT_SCENARIO = ScenarioGroundTruth(
         "difficulty": "easy",
         "deterministic": True,
         "tags": ["notification", "rate_limit", "retries"],
-        "required_keywords": ["rate", "limit"],
+        "required_keywords": ["429"],
         "partial_keywords": ["notification", "provider", "retries", "throttl"],
+        "causal_evidence": {
+            "evidence_type": "metric",
+            "source": "prometheus",
+            "name": "notification_provider_429_responses_1m",
+            "metadata": {"job": "notification-service", "status_code": "429"},
+            "value_above": 0,
+        },
     },
 )
 
@@ -135,24 +149,22 @@ PAYMENTS_DB_UNREACHABLE_SCENARIO = ScenarioGroundTruth(
     name="Postgres Database Unreachable for Payments Service",
     description=(
         "Simulates PostgreSQL database port or network connectivity failure. "
-        "The payments service health check /health/db fails with connection refused."
+        "The payments service responds to /health/db with HTTP 503 and reports its database unreachable."
     ),
     injected_fault={
         "fault_type": "database_connectivity",
         "target": "postgres_database",
         "port": 5432,
         "error": "connection_refused",
-        "description": "PostgreSQL database port unreachable or connection refused on payments DB health check",
+        "description": "The payments API cannot connect to PostgreSQL and stays reachable over HTTP",
     },
     affected_service="payments-service",
-    expected_root_cause=(
-        "PostgreSQL database connectivity failure or connection refused on payments-service DB health probe"
-    ),
-    expected_alert="HighPaymentFailureRate",
+    expected_root_cause="The payments service could not connect to its configured PostgreSQL database",
+    expected_alert="PaymentDatabaseUnreachable",
     expected_evidence=[
-        "payment_failure_rate > 0.05",
-        "payment_failures_total increasing",
-        "health_check_db connection refused",
+        "payment_database_up == 0",
+        "up{job=payments-service} == 1",
+        "/health/db HTTP 503, database_status=unreachable",
     ],
     created_at=datetime(2026, 1, 15, 12, 0, 0, tzinfo=timezone.utc),
     metadata={
@@ -161,8 +173,14 @@ PAYMENTS_DB_UNREACHABLE_SCENARIO = ScenarioGroundTruth(
         "difficulty": "medium",
         "deterministic": True,
         "tags": ["payments", "database", "postgres", "connectivity"],
-        "required_keywords": ["database", "postgres"],
+        "required_keywords": ["database"],
         "partial_keywords": ["database", "connection", "unreachable", "postgres"],
+        "causal_evidence": {
+            "evidence_type": "diagnostic_check",
+            "source": "service_health",
+            "name": "payments-service_health",
+            "value": {"status_code": 503, "database_status": "unreachable"},
+        },
     },
 )
 

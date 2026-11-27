@@ -2,6 +2,7 @@ import os
 import string
 import random
 from typing import List, Optional
+import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Response
 from prometheus_client import CollectorRegistry, generate_latest, CONTENT_TYPE_LATEST
@@ -12,9 +13,11 @@ from app.metrics import (
     payment_attempts_total,
     payments_success_total,
     payment_failures_total,
+    payment_gateway_responses_total,
+    payment_database_up,
 )
 from app.schemas import PaymentCreate, PaymentResponse, PaymentStatus
-from app.db.database import get_connection
+from app.db.database import database_is_reachable
 from app.db.repository import (
     create_payment,
     get_payments,
@@ -25,6 +28,8 @@ from app.db.repository import (
 from app.clients.orders_client import get_order
 
 load_dotenv()
+
+PAYMENT_GATEWAY_URL = os.getenv("PAYMENT_GATEWAY_URL")
 
 # ── Fault injection flag is read dynamically per-request from .env ────────────
 # This allows flipping SIMULATE_PAYMENT_FAILURE in .env without restarting uvicorn.
@@ -38,6 +43,7 @@ def _payment_failure_enabled() -> bool:
 app = FastAPI(title="FaultForge Payments Service")
 
 Instrumentator().instrument(app).expose(app)
+payment_database_up.set_function(lambda: database_is_reachable())
 
 def generate_transaction_reference() -> str:
     return "txn_" + "".join(random.choices(string.ascii_letters + string.digits, k=16))
@@ -51,21 +57,12 @@ def health_check():
 
 @app.get("/health/db")
 def health_check_db():
-    try:
-        with get_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1;")
-                cur.fetchone()
-        return {
-            "status": "ok",
-            "service": "payments-service",
-            "database": "connected"
-        }
-    except Exception as exc:
+    if not database_is_reachable():
         raise HTTPException(
             status_code=503,
-            detail=f"Database connection failed: {str(exc)}"
+            detail={"status": "error", "service": "payments-service", "database": "unreachable"},
         )
+    return {"status": "ok", "service": "payments-service", "database": "connected"}
 
 def format_payment(payment_tuple: tuple) -> dict:
     if not payment_tuple:
@@ -155,19 +152,36 @@ def process_payment(payment_id: int, simulate_failure: Optional[bool] = Query(Fa
         )
     # ─────────────────────────────────────────────────────────────────────────
 
+    failure_reason = None
     if simulate_failure:
+        failure_reason = "Simulated payment processor failure"
+    elif PAYMENT_GATEWAY_URL:
+        try:
+            gateway_response = httpx.post(
+                PAYMENT_GATEWAY_URL,
+                json={"payment_id": payment_id, "amount": payment["amount"]},
+                timeout=5.0,
+            )
+        except httpx.RequestError:
+            failure_reason = "Payment gateway request failed without an HTTP response"
+        else:
+            payment_gateway_responses_total.labels(status_code=str(gateway_response.status_code)).inc()
+            if not gateway_response.is_success:
+                failure_reason = f"Payment gateway returned HTTP {gateway_response.status_code}"
+
+    if failure_reason:
         failure_tuple = update_payment_status(
             payment_id,
             PaymentStatus.FAILED.value,
-            failure_reason="Simulated payment processor failure"
+            failure_reason=failure_reason,
         )
         payment_failures_total.inc()
         return format_payment(failure_tuple)
-    else:
-        success_tuple = update_payment_status(
-            payment_id,
-            PaymentStatus.SUCCESS.value,
-            transaction_reference=generate_transaction_reference()
-        )
-        payments_success_total.inc()
-        return format_payment(success_tuple)
+
+    success_tuple = update_payment_status(
+        payment_id,
+        PaymentStatus.SUCCESS.value,
+        transaction_reference=generate_transaction_reference(),
+    )
+    payments_success_total.inc()
+    return format_payment(success_tuple)

@@ -1,0 +1,38 @@
+{
+  "date": "2026-11-27",
+  "incident_schema": "payment_db_smoke_20261127",
+  "incident_id": "inc-payments-service-20261127144014-7c856c",
+  "fault": {
+    "method": "Pointed only the running payment service at an unused loopback PostgreSQL port",
+    "payment_process_health_http": 200,
+    "payment_database_health_http": 503,
+    "gateway_fixture_http": 200,
+    "payment_creation_observation": "The smoke client timed out waiting for payment creation during the outage."
+  },
+  "detection": {
+    "alert": "PaymentDatabaseUnreachable",
+    "fired": true,
+    "payment_database_up": 0,
+    "payment_service_scrape_up": 1,
+    "payment_failures_total": 0,
+    "payment_gateway_503_responses_1m": 0,
+    "incident_opened_by_poller": true
+  },
+  "diagnosis": {
+    "model": "gemini-3.5-flash-lite",
+    "confidence": "HIGH",
+    "summary": "Payments service could not connect to or query its configured database",
+    "cited_evidence_id": "evi-diag-hlth-58aeb2bc",
+    "observed_db_health_http": 503,
+    "observed_database_status": "unreachable",
+    "evaluator_correctness": "CORRECT"
+  },
+  "recovery": {
+    "successful_payment_id": 66,
+    "payment_database_up": 1,
+    "alert_cleared": true,
+    "incident_status": "RESOLVED",
+    "incident_resolved_by_poller": true,
+    "resolved_at_utc": "2026-11-27T14:42:29.560495Z"
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "date": "2026-11-27",
+  "scenario": "scenario-notification-rate-limit-003",
+  "incident_schema": "notification_429_smoke_20261127",
+  "test_redis_queue": "notification_429_smoke_20261127",
+  "provider": "Local HTTP fixture",
+  "primary_alert": "ExcessiveNotificationRetries",
+  "primary_incident_id": "inc-notification-service-20261127165143-39d5bc",
+  "observations": {
+    "provider_http_429_responses": 24,
+    "notification_requeues": 16,
+    "retry_rate_per_second_at_snapshot": 0.2746381555022184,
+    "estimated_provider_429_responses_in_one_minute": 25.429631245908794,
+    "evidence_id": "evi-metric-20261127165152-fb9c7b",
+    "terminal_failed_jobs": 8,
+    "provider_attempts_per_terminal_job": 3,
+    "terminal_failure_reason": "Notification provider returned HTTP 429"
+  },
+  "investigation": {
+    "model": "gemini-3.5-flash-lite",
+    "diagnosis": "Downstream notification provider rate limiting (HTTP 429 responses)",
+    "confidence": "HIGH",
+    "cited_provider_observation": true,
+    "evaluation": "CORRECT"
+  },
+  "recovery": {
+    "fresh_event": "notif429-2408e73370-recovery",
+    "status": "SENT",
+    "retry_count": 0,
+    "exhausted_jobs_stayed_failed": true,
+    "queue_length_after_recovery": 0,
+    "notification_alerts_cleared": true,
+    "resolved_incident_ids": ["inc-notification-service-20261127165143-39d5bc", "inc-notification-service-20261127165205-cb3993"]
+  },
+  "automated_tests": {"incident_engine_passed": 167, "notification_worker_passed": 24}
+}

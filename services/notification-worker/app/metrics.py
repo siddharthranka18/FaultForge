@@ -24,3 +24,10 @@ notification_retries_total = Counter(
     "notification_retries_total",
     "Total number of notification retry attempts",
 )
+
+notification_provider_responses_total = Counter(
+    "notification_provider_responses_total",
+    "HTTP responses received from the configured notification provider",
+    ["status_code"],
+)
+notification_provider_responses_total.labels(status_code="429")

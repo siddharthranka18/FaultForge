@@ -288,6 +288,35 @@ class TestWorkerProcessing:
 
 
 class TestControlledFailureInjection:
+    @pytest.mark.parametrize("status_code", [200, 429, None])
+    def test_configured_provider_counts_only_observed_http_responses(self, status_code):
+        import httpx
+        from prometheus_client import REGISTRY
+        from app.schemas import NotificationJob
+        from app.worker import send_notification
+
+        metric = "notification_provider_responses_total"
+        labels = {"status_code": "429"}
+        before = REGISTRY.get_sample_value(metric, labels)
+        with (
+            patch("app.worker.config.NOTIFICATION_PROVIDER_URL", "http://127.0.0.1:18006/notifications"),
+            patch("app.worker._notification_failure_enabled", return_value=False),
+            patch("app.worker.httpx.post") as post,
+        ):
+            if status_code is None:
+                post.side_effect = httpx.ConnectError("offline")
+                with pytest.raises(RuntimeError, match="without an HTTP response"):
+                    send_notification(NotificationJob(**VALID_JOB))
+            elif status_code == 429:
+                post.return_value = httpx.Response(429)
+                with pytest.raises(RuntimeError, match="HTTP 429"):
+                    send_notification(NotificationJob(**VALID_JOB))
+            else:
+                post.return_value = httpx.Response(200)
+                send_notification(NotificationJob(**VALID_JOB))
+
+        assert REGISTRY.get_sample_value(metric, labels) - before == (1 if status_code == 429 else 0)
+
     def test_send_notification_success_when_flag_false(self):
         """When SIMULATE_NOTIFICATION_FAILURE is false, send_notification succeeds."""
         from app.worker import send_notification

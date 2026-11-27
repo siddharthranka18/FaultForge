@@ -24,6 +24,7 @@ import signal
 import time
 from typing import Optional
 
+import httpx
 from pydantic import ValidationError
 
 from app import config
@@ -31,6 +32,7 @@ from app.metrics import (
     notifications_processed_total,
     notifications_failed_total,
     notification_retries_total,
+    notification_provider_responses_total,
 )
 from app.db.repository import (
     create_notification,
@@ -70,11 +72,7 @@ def _notification_failure_enabled() -> bool:
 # ---------------------------------------------------------------------------
 
 def send_notification(job: NotificationJob) -> None:
-    """Simulate sending a notification.
-
-    Raises RuntimeError when SIMULATE_NOTIFICATION_FAILURE is true for controlled
-    FaultForge failure injection testing.
-    """
+    """Deliver through the configured HTTP provider or use the local simulation."""
     # ── FaultForge fault injection ───────────────────────────────────────────
     if _notification_failure_enabled():
         raise RuntimeError(
@@ -82,7 +80,20 @@ def send_notification(job: NotificationJob) -> None:
         )
     # ─────────────────────────────────────────────────────────────────────────
 
-    # Real integration would go here (SendGrid, Twilio, SNS, etc.)
+    if config.NOTIFICATION_PROVIDER_URL:
+        try:
+            response = httpx.post(
+                config.NOTIFICATION_PROVIDER_URL,
+                json=job.model_dump(mode="json", exclude={"retry_count"}),
+                timeout=5.0,
+            )
+        except httpx.RequestError as exc:
+            raise RuntimeError("Notification provider request failed without an HTTP response") from exc
+
+        notification_provider_responses_total.labels(status_code=str(response.status_code)).inc()
+        if not response.is_success:
+            raise RuntimeError(f"Notification provider returned HTTP {response.status_code}")
+
     log.info(
         f"[provider] Notification sent — event_id={job.event_id} "
         f"type={job.notification_type} recipient={job.recipient}"

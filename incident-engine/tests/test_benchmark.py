@@ -133,6 +133,86 @@ def test_payment_provider_claim_needs_valid_cited_503_observation(status_code, c
     assert scorecard.confidence_calibrated is False
 
 
+@pytest.mark.parametrize(("count", "expected"), [
+    (0, DiagnosisCorrectness.INCONCLUSIVE),
+    (4.2, DiagnosisCorrectness.CORRECT),
+])
+def test_payment_provider_claim_can_cite_observed_prometheus_503_responses(count, expected):
+    prediction = {
+        "predicted_service": "payments-service",
+        "predicted_root_cause": "Payment gateway HTTP 503 responses caused payment failures",
+        "supporting_evidence_ids": ["evi-provider-responses"],
+    }
+    observations = [{
+        "evidence_id": "evi-provider-responses",
+        "evidence_type": "metric",
+        "source": "prometheus",
+        "name": "payment_gateway_503_responses_1m",
+        "value": count,
+        "metadata": {"job": "payments-service", "status_code": "503"},
+    }]
+
+    scorecard = evaluate_rca_prediction(
+        prediction, PAYMENT_PROVIDER_FAILURE_SCENARIO, observed_evidence=observations
+    )
+
+    assert scorecard.correctness == expected
+    assert scorecard.passed == (expected == DiagnosisCorrectness.CORRECT)
+
+
+@pytest.mark.parametrize("provider_responses", [0, 6.2])
+def test_notification_throttling_requires_observed_provider_429s(provider_responses):
+    scenario = get_scenario("scenario-notification-rate-limit-003")
+    prediction = {
+        "predicted_service": "notification-service",
+        "predicted_root_cause": "The notification provider returned HTTP 429 causing retries",
+        "supporting_evidence_ids": ["evi-retries", "evi-provider"],
+    }
+    observations = [
+        {"evidence_id": "evi-retries", "source": "prometheus", "name": "notification_retry_rate", "value": 0.2},
+        {
+            "evidence_id": "evi-provider", "evidence_type": "metric", "source": "prometheus",
+            "name": "notification_provider_429_responses_1m", "value": provider_responses,
+            "metadata": {"job": "notification-service", "status_code": "429"},
+        },
+    ]
+
+    scorecard = evaluate_rca_prediction(prediction, scenario, observed_evidence=observations)
+
+    expected = DiagnosisCorrectness.CORRECT if provider_responses else DiagnosisCorrectness.INCONCLUSIVE
+    assert scorecard.correctness == expected
+    assert scorecard.passed == bool(provider_responses)
+
+
+@pytest.mark.parametrize("reached_service", [False, True])
+def test_payment_database_causal_credit_requires_database_error_from_reachable_service(reached_service):
+    import httpx
+    from app.investigation.tools.health_tool import CheckServiceHealthTool
+
+    probe = CheckServiceHealthTool()
+    with patch("httpx.Client.get") as get:
+        if reached_service:
+            get.return_value = httpx.Response(503, json={
+                "detail": {"status": "error", "service": "payments-service", "database": "unreachable"},
+            })
+        else:
+            get.side_effect = httpx.ConnectError("Connection refused")
+        observation = probe.execute(service_name="payments-service", endpoint="/health/db")
+
+    scenario = get_scenario("scenario-payments-db-unreachable-004")
+    prediction = {
+        "predicted_service": "payments-service",
+        "predicted_root_cause": "The payments service could not reach its PostgreSQL database",
+        "supporting_evidence_ids": [observation.evidence_id],
+    }
+    scorecard = evaluate_rca_prediction(prediction, scenario, observed_evidence=[observation.to_evidence_dict()])
+
+    assert observation.success == reached_service
+    expected = DiagnosisCorrectness.CORRECT if reached_service else DiagnosisCorrectness.INCONCLUSIVE
+    assert scorecard.correctness == expected
+    assert scorecard.passed == reached_service
+
+
 # ============================================================================
 # 2. Incorrect Root-Cause Evaluation
 # ============================================================================
