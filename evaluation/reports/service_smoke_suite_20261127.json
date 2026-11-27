@@ -1,0 +1,199 @@
+{
+  "date": "2026-11-27",
+  "mode": "live",
+  "summary": "All seven scenarios passed across the complete run and targeted rechecks.",
+  "runs": [
+    {
+      "schema": "ff_suite_10b7eae0bb",
+      "cases": 7,
+      "passes": 5,
+      "rechecked_cases": [
+        "gateway-503",
+        "database-unreachable",
+        "worker-unavailable"
+      ]
+    },
+    {
+      "schema": "ff_suite_7e3c4e0da1",
+      "cases": 3,
+      "passes": 3
+    }
+  ],
+  "notes": [
+    "The initial gateway investigation returned HTTP 500. The recheck passed with a bounded three-turn investigation and one retry allowed for transient server errors.",
+    "The isolated Prometheus scrape window was lengthened so it could observe a failed payments database probe while the payment API remained reachable.",
+    "The worker-loss recheck distinguished the notification HTTP API from its Redis consumer.",
+    "The orders timeout case uses the orders API's processing deadline. The orders connection case exhausts the slots allocated to a dedicated PostgreSQL login."
+  ],
+  "automated_tests": {
+    "incident_engine_passed": 171,
+    "notifications_passed": 25,
+    "payments_passed": 5
+  },
+  "results": [
+    {
+      "service": "payments",
+      "case": "gateway-503",
+      "scenario_id": "scenario-payment-provider-failure-001",
+      "incident_id": "inc-payments-service-20261127173929-e1da8b",
+      "alert": "HighPaymentFailureRate",
+      "observed_metric": {
+        "name": "payment_gateway_503_responses_1m",
+        "value": 8.858679070697978,
+        "evidence_id": "evi-metric-20261127173933-beab3d"
+      },
+      "recovery_verified": true,
+      "diagnosis": "Payment gateway HTTP 503 errors",
+      "confidence": "HIGH",
+      "evidence_ids": [
+        "evi-metric-20261127173930-a94810",
+        "evi-metric-20261127173931-a497a7",
+        "evi-metric-20261127173931-17c554",
+        "evi-metric-20261127173932-7b2d2b",
+        "evi-metric-20261127173933-beab3d",
+        "evi-metric-20261127173934-c6dc8a"
+      ],
+      "evaluation": "CORRECT",
+      "passed": true,
+      "isolated_schema": "ff_suite_7e3c4e0da1"
+    },
+    {
+      "service": "payments",
+      "case": "database-unreachable",
+      "scenario_id": "scenario-payments-db-unreachable-004",
+      "incident_id": "inc-payments-service-20261127174043-8ba84f",
+      "alert": "PaymentDatabaseUnreachable",
+      "observed_metric": {
+        "name": "payment_database_up",
+        "value": 0,
+        "evidence_id": "evi-metric-20261127174046-2ad5ad"
+      },
+      "diagnosis": "Payments service is unable to connect to its configured database, resulting in database unreachability and health check failures.",
+      "confidence": "HIGH",
+      "evidence_ids": [
+        "evi-metric-20261127174046-2ad5ad",
+        "evi-diag-hlth-cad901da"
+      ],
+      "evaluation": "CORRECT",
+      "recovery_verified": true,
+      "passed": true,
+      "isolated_schema": "ff_suite_7e3c4e0da1"
+    },
+    {
+      "service": "orders",
+      "case": "database-connection-exhaustion",
+      "scenario_id": "scenario-orders-db-pool-exhaustion-002",
+      "incident_id": "inc-orders-service-20261127173140-d5674e",
+      "alert": "OrdersDatabaseConnectionsExhausted",
+      "observed_metric": {
+        "name": "orders_db_connection_rejections_1m",
+        "value": 8.08524872833865,
+        "evidence_id": "evi-metric-20261127173143-8cf709"
+      },
+      "recovery_verified": true,
+      "diagnosis": "PostgreSQL database connection pool exhaustion in orders-service leading to order creation rejections and failures.",
+      "confidence": "HIGH",
+      "evidence_ids": [
+        "evi-metric-20261127173141-b146a1",
+        "evi-metric-20261127173143-8cf709"
+      ],
+      "evaluation": "CORRECT",
+      "passed": true,
+      "isolated_schema": "ff_suite_10b7eae0bb"
+    },
+    {
+      "service": "orders",
+      "case": "processing-timeout",
+      "scenario_id": "scenario-orders-service-latency-005",
+      "incident_id": "inc-orders-service-20261127173300-4354a6",
+      "alert": "OrderProcessingTimeouts",
+      "observed_metric": {
+        "name": "orders_processing_timeouts_1m",
+        "value": 8.004276304445288,
+        "evidence_id": "evi-metric-20261127173306-700ba5"
+      },
+      "recovery_verified": true,
+      "diagnosis": "Order processing deadline timeouts causing order creation failures in the orders-service",
+      "confidence": "HIGH",
+      "evidence_ids": [
+        "evi-metric-20261127173301-819be8",
+        "evi-metric-20261127173303-800a89",
+        "evi-metric-20261127173305-7ea0d1",
+        "evi-metric-20261127173306-700ba5"
+      ],
+      "evaluation": "CORRECT",
+      "passed": true,
+      "isolated_schema": "ff_suite_10b7eae0bb"
+    },
+    {
+      "service": "notifications",
+      "case": "provider-429",
+      "scenario_id": "scenario-notification-rate-limit-003",
+      "incident_id": "inc-notification-service-20261127173418-94bb63",
+      "alert": "ExcessiveNotificationRetries",
+      "observed_metric": {
+        "name": "notification_provider_429_responses_1m",
+        "value": 24.423767975997514,
+        "evidence_id": "evi-metric-20261127173422-75b174"
+      },
+      "recovery_verified": true,
+      "diagnosis": "External notification provider rate limiting (HTTP 429 responses)",
+      "confidence": "HIGH",
+      "evidence_ids": [
+        "evi-metric-20261127173422-842caa",
+        "evi-metric-20261127173422-75b174",
+        "evi-metric-20261127173419-e75c2c"
+      ],
+      "evaluation": "CORRECT",
+      "passed": true,
+      "isolated_schema": "ff_suite_10b7eae0bb"
+    },
+    {
+      "service": "notifications",
+      "case": "worker-unavailable",
+      "scenario_id": "scenario-notification-worker-crash-006",
+      "incident_id": "inc-notification-service-20261127174133-b5e1f7",
+      "alert": "NotificationWorkerUnavailable",
+      "observed_metric": {
+        "name": "notification_worker_heartbeat_up",
+        "value": 0,
+        "evidence_id": "evi-metric-20261127174138-6fba84"
+      },
+      "recovery_verified": true,
+      "diagnosis": "Notification worker heartbeat is missing in Redis (notification_worker_heartbeat_up = 0.0) despite the notification-service HTTP API process being healthy and responsive (status_code: 200, is_healthy: true).",
+      "confidence": "MEDIUM",
+      "evidence_ids": [
+        "evi-metric-20261127174138-6fba84",
+        "evi-metric-20261127174137-e0e96c",
+        "evi-diag-hlth-5f7cb291"
+      ],
+      "evaluation": "CORRECT",
+      "passed": true,
+      "isolated_schema": "ff_suite_7e3c4e0da1"
+    },
+    {
+      "service": "notifications",
+      "case": "redis-backlog",
+      "scenario_id": "scenario-redis-queue-backlog-007",
+      "incident_id": "inc-notification-service-20261127173629-73f0b2",
+      "alert": "NotificationQueueBacklog",
+      "observed_metric": {
+        "name": "notification_processing_delay_seconds_1m",
+        "value": 12.144221816049935,
+        "evidence_id": "evi-metric-20261127173636-36e70d"
+      },
+      "recovery_verified": true,
+      "diagnosis": "Elevated notification processing delay causing a growing queue backlog despite active worker heartbeats and no provider rate limiting.",
+      "confidence": "HIGH",
+      "evidence_ids": [
+        "evi-metric-20261127173634-f38e30",
+        "evi-metric-20261127173635-3ef68b",
+        "evi-metric-20261127173636-36e70d",
+        "evi-metric-20261127173634-777858"
+      ],
+      "evaluation": "CORRECT",
+      "passed": true,
+      "isolated_schema": "ff_suite_10b7eae0bb"
+    }
+  ]
+}

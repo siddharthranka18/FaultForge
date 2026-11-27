@@ -18,6 +18,10 @@ CAUSAL_DIAGNOSIS_INSTRUCTION = (
     "If the HTTP probe never reaches the service, report that gap separately from database connectivity. "
     "For excessive notification retries, a positive notification_provider_429_responses_1m observation shows the worker received HTTP 429 from its provider. "
     "Cite it to support provider throttling. A retry spike alone cannot identify provider rate limiting. "
+    "For orders, cite positive orders_db_connection_rejections_1m for PostgreSQL connection exhaustion or positive orders_processing_timeouts_1m for an orders processing deadline. "
+    "For notification worker unavailability, cite notification_worker_heartbeat_up=0 and describe any waiting jobs separately. A missing heartbeat does not identify why the process stopped. "
+    "The notification-service HTTP API and the notification consumer are separate processes. A healthy notification /health response establishes only API liveness. "
+    "For a growing notification backlog with a recent worker heartbeat, a positive notification_processing_delay_seconds_1m observation supports slow job processing. Cite the delay observation and distinguish it from provider errors. "
     "Describe the observed symptoms in confidence_justification and identify missing checks in missing_evidence.\n"
 )
 

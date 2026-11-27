@@ -6,3 +6,5 @@ redis
 pydantic
 pytest
 httpx
+prometheus-client
+prometheus-fastapi-instrumentator

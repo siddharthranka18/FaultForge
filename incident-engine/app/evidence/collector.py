@@ -126,6 +126,16 @@ def get_metric_queries_for_incident(service: str, alert_name: str) -> List[Metri
                 query='up{job="orders-service"}',
                 description="Orders scrape status (1 = succeeded, 0 = failed)",
             ),
+            MetricQueryDefinition(
+                name="orders_db_connection_rejections_1m",
+                query='increase(orders_db_connection_rejections_total{job="orders-service"}[1m])',
+                description="Estimated order requests rejected by PostgreSQL connection capacity in one minute",
+            ),
+            MetricQueryDefinition(
+                name="orders_processing_timeouts_1m",
+                query='increase(orders_processing_timeouts_total{job="orders-service"}[1m])',
+                description="Estimated order requests that exceeded the orders API processing deadline in one minute",
+            ),
         ]
 
     # 3. Notification failure & retry incidents
@@ -162,6 +172,21 @@ def get_metric_queries_for_incident(service: str, alert_name: str) -> List[Metri
                 name="notification_provider_429_responses_1m",
                 query='increase(notification_provider_responses_total{job="notification-service",status_code="429"}[1m])',
                 description="Estimated count of HTTP 429 responses received by the notification worker from its provider in the last minute",
+            ),
+            MetricQueryDefinition(
+                name="notification_queue_depth",
+                query='notification_queue_depth{job="notification-service"}',
+                description="Number of jobs waiting in the notification Redis queue",
+            ),
+            MetricQueryDefinition(
+                name="notification_worker_heartbeat_up",
+                query='notification_worker_heartbeat_up{job="notification-service"}',
+                description="Whether a worker heartbeat is present in Redis (1 = recent heartbeat, 0 = no recent heartbeat)",
+            ),
+            MetricQueryDefinition(
+                name="notification_processing_delay_seconds_1m",
+                query='increase(notification_processing_delay_seconds_total{job="notification-service"}[1m])',
+                description="Estimated seconds spent in the controlled notification processing delay during the last minute",
             ),
             MetricQueryDefinition(
                 name="service_up",

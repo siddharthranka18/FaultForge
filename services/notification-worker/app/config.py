@@ -8,6 +8,8 @@ DATABASE_URL: str = os.getenv("DATABASE_URL", "postgresql://faultforge:faultforg
 REDIS_HOST: str = os.getenv("REDIS_HOST", "127.0.0.1")
 REDIS_PORT: int = int(os.getenv("REDIS_PORT", "6379"))
 REDIS_QUEUE: str = os.getenv("REDIS_QUEUE", "notification_jobs")
+WORKER_HEARTBEAT_KEY = f"{REDIS_QUEUE}:worker_heartbeat"
+WORKER_HEARTBEAT_TTL_SECONDS = 20
 
 WORKER_ID: str = os.getenv("WORKER_ID", "notification-worker-1")
 

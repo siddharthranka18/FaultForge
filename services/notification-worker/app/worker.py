@@ -22,10 +22,12 @@ os.makedirs(os.environ["PROMETHEUS_MULTIPROC_DIR"], exist_ok=True)
 import logging
 import signal
 import time
+from threading import Event, Thread
 from typing import Optional
 
 import httpx
 from pydantic import ValidationError
+from redis import RedisError
 
 from app import config
 from app.metrics import (
@@ -33,6 +35,7 @@ from app.metrics import (
     notifications_failed_total,
     notification_retries_total,
     notification_provider_responses_total,
+    notification_processing_delay_seconds_total,
 )
 from app.db.repository import (
     create_notification,
@@ -160,6 +163,7 @@ def process_job(raw_job: dict) -> None:
             f"for event_id={job.event_id}"
         )
         time.sleep(config.PROCESSING_DELAY_SECONDS)
+        notification_processing_delay_seconds_total.inc(config.PROCESSING_DELAY_SECONDS)
 
     # 6. Attempt provider call
     try:
@@ -225,7 +229,28 @@ def _handle_signal(signum, frame):
     _shutdown = True
 
 
+def _refresh_heartbeat(done: Event) -> None:
+    while not done.is_set():
+        try:
+            with connect_redis(socket_connect_timeout=2, socket_timeout=2) as redis:
+                redis.set(config.WORKER_HEARTBEAT_KEY, 1, ex=config.WORKER_HEARTBEAT_TTL_SECONDS)
+        except RedisError:
+            log.debug("[worker] Could not publish heartbeat", exc_info=True)
+        done.wait(5)
+
+
 def run_worker() -> None:
+    done = Event()
+    heartbeat = Thread(target=_refresh_heartbeat, args=(done,), daemon=True)
+    heartbeat.start()
+    try:
+        _consume_queue()
+    finally:
+        done.set()
+        heartbeat.join(timeout=4)
+
+
+def _consume_queue() -> None:
     """Connect to Redis and block-poll for notification jobs until shutdown."""
     log.info(
         f"[worker] Starting — worker_id={config.WORKER_ID} "

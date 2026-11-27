@@ -21,6 +21,22 @@ groups:
           summary: "High payment failure rate detected"
           description: "Payment failure rate is {{ $value | printf \"%.2f\" }} failures/s (threshold > 0.05/s)."
 
+      - alert: OrdersDatabaseConnectionsExhausted
+        expr: rate(orders_db_connection_rejections_total{job="orders-service"}[1m]) > 0.05
+        for: 15s
+        labels: {severity: critical, service: orders-service}
+        annotations:
+          summary: "Orders database is rejecting new connections"
+          description: "Order requests are failing because PostgreSQL cannot allocate a connection for the service."
+
+      - alert: OrderProcessingTimeouts
+        expr: rate(orders_processing_timeouts_total{job="orders-service"}[1m]) > 0.05
+        for: 15s
+        labels: {severity: critical, service: orders-service}
+        annotations:
+          summary: "Orders are exceeding their processing deadline"
+          description: "The orders API is returning processing-deadline timeouts."
+
       - alert: PaymentDatabaseUnreachable
         expr: payment_database_up{job="payments-service"} == 0
         for: 15s
@@ -50,3 +66,19 @@ groups:
         annotations:
           summary: "Excessive notification retries detected"
           description: "Notification retry rate is {{ $value | printf \"%.2f\" }} retries/s (threshold > 0.10/s), indicating downstream provider or worker degradation."
+
+      - alert: NotificationWorkerUnavailable
+        expr: (notification_worker_heartbeat_up{job="notification-service"} == 0) and (notification_queue_depth{job="notification-service"} > 0)
+        for: 10s
+        labels: {severity: critical, service: notification-service}
+        annotations:
+          summary: "Notification worker heartbeat missing while jobs wait"
+          description: "Redis has queued jobs and no recent worker heartbeat."
+
+      - alert: NotificationQueueBacklog
+        expr: (notification_queue_depth{job="notification-service"} >= 5) and (notification_worker_heartbeat_up{job="notification-service"} == 1)
+        for: 10s
+        labels: {severity: warning, service: notification-service}
+        annotations:
+          summary: "Notification backlog building while worker is active"
+          description: "Five or more jobs are waiting in Redis while the worker heartbeat is current."

@@ -65,24 +65,24 @@ DATABASE_POOL_EXHAUSTION_SCENARIO = ScenarioGroundTruth(
     scenario_id="scenario-orders-db-pool-exhaustion-002",
     name="Postgres Database Connection Pool Exhaustion",
     description=(
-        "Simulates connection pool leakage in orders-service leading to connection exhaustion. "
+        "Holds all connections allowed for a dedicated orders database login. "
         "Incoming order creation requests fail due to inability to acquire a database connection."
     ),
     injected_fault={
         "fault_type": "resource_exhaustion",
-        "target": "postgres_connection_pool",
-        "max_connections": 20,
-        "active_leaked_connections": 20,
-        "description": "Postgres connection pool saturation caused by unclosed database connections",
+        "target": "orders_postgres_login",
+        "max_connections": 2,
+        "description": "The orders login has no available PostgreSQL connection slots",
     },
     affected_service="orders-service",
     expected_root_cause=(
-        "Database connection pool capacity exhausted leading to order query rejection and creation failures"
+        "Orders database connection capacity exhausted, causing PostgreSQL to reject new connections"
     ),
-    expected_alert="HighOrderFailureRate",
+    expected_alert="OrdersDatabaseConnectionsExhausted",
     expected_evidence=[
         "order_failure_rate > 0.05",
         "orders_failed_total increasing",
+        "orders_db_connection_rejections_1m > 0",
         "orders_created_total flatlined",
         "service_up == 1",
     ],
@@ -93,8 +93,9 @@ DATABASE_POOL_EXHAUSTION_SCENARIO = ScenarioGroundTruth(
         "difficulty": "medium",
         "deterministic": True,
         "tags": ["orders", "postgres", "connection_pool"],
-        "required_keywords": ["database", "pool"],
+        "required_keywords": ["database", "connection"],
         "partial_keywords": ["database", "connection", "postgres", "pool"],
+        "causal_evidence": {"source": "prometheus", "name": "orders_db_connection_rejections_1m", "value_above": 0},
     },
 )
 
@@ -187,26 +188,25 @@ PAYMENTS_DB_UNREACHABLE_SCENARIO = ScenarioGroundTruth(
 # 5. Deterministic Orders Service Elevated Latency / Gateway Timeout Scenario
 ORDERS_SERVICE_LATENCY_SCENARIO = ScenarioGroundTruth(
     scenario_id="scenario-orders-service-latency-005",
-    name="Elevated Order Processing Latency and Gateway Timeout",
+    name="Elevated Order Processing Latency and API Timeout",
     description=(
-        "Simulates high internal processing delays in orders-service exceeding client timeout thresholds, "
-        "causing request timeouts and high order failure rates."
+        "Adds an internal order processing delay that exceeds the orders API deadline and returns HTTP 504."
     ),
     injected_fault={
         "fault_type": "elevated_latency",
         "target": "orders_processing_pipeline",
-        "delay_ms": 6000,
-        "description": "Severe order processing latency inducing client-side request timeout",
+        "delay_ms": 2000,
+        "description": "Order processing exceeds the API's one-second processing deadline",
     },
     affected_service="orders-service",
     expected_root_cause=(
-        "Elevated internal processing latency and gateway timeouts during order creation"
+        "An internal processing delay caused order creation to exceed its deadline and return a timeout"
     ),
-    expected_alert="HighOrderFailureRate",
+    expected_alert="OrderProcessingTimeouts",
     expected_evidence=[
         "order_failure_rate > 0.05",
         "orders_failed_total increasing",
-        "order_latency_p99 elevated",
+        "orders_processing_timeouts_1m > 0",
     ],
     created_at=datetime(2026, 1, 15, 12, 0, 0, tzinfo=timezone.utc),
     metadata={
@@ -215,8 +215,9 @@ ORDERS_SERVICE_LATENCY_SCENARIO = ScenarioGroundTruth(
         "difficulty": "easy",
         "deterministic": True,
         "tags": ["orders", "latency", "timeout"],
-        "required_keywords": ["latency", "timeout"],
+        "required_keywords": ["processing", "order"],
         "partial_keywords": ["slow", "delay", "latency", "timeout"],
+        "causal_evidence": {"source": "prometheus", "name": "orders_processing_timeouts_1m", "value_above": 0},
     },
 )
 
@@ -225,24 +226,19 @@ NOTIFICATION_WORKER_CRASH_SCENARIO = ScenarioGroundTruth(
     scenario_id="scenario-notification-worker-crash-006",
     name="Notification Worker Thread Termination / Crash",
     description=(
-        "Simulates worker loop unhandled exception leading to consumer termination "
-        "and inability to process notifications."
+        "Stops a dedicated worker process while idle, then queues jobs while its heartbeat expires."
     ),
     injected_fault={
         "fault_type": "process_crash",
         "target": "notification_worker_loop",
-        "exit_code": 1,
-        "description": "Worker loop unhandled exception leading to consumer termination",
+        "description": "Dedicated consumer process stops before new jobs are queued",
     },
     affected_service="notification-service",
-    expected_root_cause=(
-        "Notification worker thread crash or unhandled exception stopping message consumption"
-    ),
-    expected_alert="HighNotificationFailureRate",
+    expected_root_cause="The notification worker stopped consuming jobs and its heartbeat expired",
+    expected_alert="NotificationWorkerUnavailable",
     expected_evidence=[
-        "notification_failure_rate > 0.05",
-        "notifications_failed_total increasing",
-        "service_health failure",
+        "notification_worker_heartbeat_up == 0",
+        "notification_queue_depth > 0",
     ],
     created_at=datetime(2026, 1, 15, 12, 0, 0, tzinfo=timezone.utc),
     metadata={
@@ -251,8 +247,9 @@ NOTIFICATION_WORKER_CRASH_SCENARIO = ScenarioGroundTruth(
         "difficulty": "medium",
         "deterministic": True,
         "tags": ["notification", "worker", "crash", "thread"],
-        "required_keywords": ["worker", "crash"],
+        "required_keywords": ["worker"],
         "partial_keywords": ["worker", "process", "exception", "failure"],
+        "causal_evidence": {"source": "prometheus", "name": "notification_worker_heartbeat_up", "value": 0},
     },
 )
 
@@ -261,24 +258,21 @@ REDIS_QUEUE_BACKLOG_SCENARIO = ScenarioGroundTruth(
     scenario_id="scenario-redis-queue-backlog-007",
     name="Redis Queue Saturation and Message Processing Backlog",
     description=(
-        "Simulates extreme message queue depth buildup in Redis notification queue, "
-        "causing processing starvation and worker retry exhaustion."
+        "Adds a controlled worker processing delay so delivery throughput falls below the rate of incoming jobs."
     ),
     injected_fault={
         "fault_type": "queue_backlog",
         "target": "redis_notification_queue",
-        "queue_length": 5000,
-        "description": "Redis job queue congestion causing message processing starvation",
+        "processing_delay_seconds": 3,
+        "description": "Notification jobs accumulate while the worker remains active",
     },
     affected_service="notification-service",
-    expected_root_cause=(
-        "Redis message queue saturation and backlog causing notification processing starvation and retry exhaustion"
-    ),
-    expected_alert="ExcessiveNotificationRetries",
+    expected_root_cause="The active notification worker processes jobs too slowly, causing the Redis queue to build up",
+    expected_alert="NotificationQueueBacklog",
     expected_evidence=[
-        "notification_retry_rate > 0.1",
-        "notification_retries_total increasing",
-        "redis_queue_length > 1000",
+        "notification_queue_depth >= 5",
+        "notification_worker_heartbeat_up == 1",
+        "notification_processing_delay_seconds_1m > 0",
     ],
     created_at=datetime(2026, 1, 15, 12, 0, 0, tzinfo=timezone.utc),
     metadata={
@@ -287,8 +281,9 @@ REDIS_QUEUE_BACKLOG_SCENARIO = ScenarioGroundTruth(
         "difficulty": "medium",
         "deterministic": True,
         "tags": ["notification", "redis", "queue", "backlog"],
-        "required_keywords": ["redis", "queue"],
+        "required_keywords": ["notification", "processing"],
         "partial_keywords": ["redis", "queue", "backlog", "congestion"],
+        "causal_evidence": {"source": "prometheus", "name": "notification_processing_delay_seconds_1m", "value_above": 0},
     },
 )
 

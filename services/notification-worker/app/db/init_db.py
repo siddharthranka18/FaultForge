@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS notifications (
 
 
 def init_db() -> None:
-    print(f"[init_db] Connecting to {config.DATABASE_URL} ...")
+    print("[init_db] Connecting to the notification database ...")
     conn = psycopg.connect(config.DATABASE_URL)
     try:
         with conn.cursor() as cur:

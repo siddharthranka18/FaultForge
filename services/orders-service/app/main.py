@@ -1,7 +1,14 @@
+import os
+import time
 
+from psycopg.errors import TooManyConnections
+from psycopg import OperationalError
 from fastapi import FastAPI, HTTPException
 from prometheus_fastapi_instrumentator import Instrumentator
-from app.metrics import orders_created_total, orders_failed_total
+from app.metrics import (
+    orders_created_total, orders_failed_total,
+    orders_db_connection_rejections_total, orders_processing_timeouts_total,
+)
 from app.db.repository import (
     create_order,
     get_orders,
@@ -11,6 +18,8 @@ from app.db.repository import (
 from app.schemas import OrderCreate, OrderStatusUpdate
 
 app = FastAPI(title="FaultForge Orders Service")
+ORDER_PROCESSING_DELAY_SECONDS = float(os.getenv("ORDER_PROCESSING_DELAY_SECONDS", "0"))
+ORDER_PROCESSING_TIMEOUT_SECONDS = float(os.getenv("ORDER_PROCESSING_TIMEOUT_SECONDS", "1"))
 
 Instrumentator().instrument(app).expose(app)
 
@@ -42,6 +51,13 @@ def create_order_endpoint(order: OrderCreate):
             detail="[FAULT INJECTION] Order creation failed — SIMULATE_ORDER_FAILURE=true",
         )
 
+    if ORDER_PROCESSING_DELAY_SECONDS > 0:
+        time.sleep(min(ORDER_PROCESSING_DELAY_SECONDS, ORDER_PROCESSING_TIMEOUT_SECONDS))
+        if ORDER_PROCESSING_DELAY_SECONDS > ORDER_PROCESSING_TIMEOUT_SECONDS:
+            orders_failed_total.inc()
+            orders_processing_timeouts_total.inc()
+            raise HTTPException(status_code=504, detail="Order processing deadline exceeded")
+
     try:
         created_order = create_order(
             customer_id=order.customer_id,
@@ -51,6 +67,12 @@ def create_order_endpoint(order: OrderCreate):
         )
     except Exception as exc:
         orders_failed_total.inc()
+        # libpq connection startup errors may have no SQLSTATE attached.
+        if isinstance(exc, TooManyConnections) or (
+            isinstance(exc, OperationalError) and "too many connections for role" in str(exc).lower()
+        ):
+            orders_db_connection_rejections_total.inc()
+            raise HTTPException(status_code=503, detail="No available orders database connection slots") from exc
         raise HTTPException(status_code=500, detail=f"Order creation failed: {exc}")
 
     orders_created_total.inc()

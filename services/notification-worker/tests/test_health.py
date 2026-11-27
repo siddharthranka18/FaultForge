@@ -31,6 +31,25 @@ class TestHealthEndpoint:
         assert data["service"] == "notification-worker"
 
 
+def test_queue_metrics_distinguish_worker_absence_from_redis_failure():
+    from redis import ConnectionError
+
+    connection = MagicMock()
+    redis = connection.__enter__.return_value
+    redis.llen.return_value = 7
+    redis.exists.return_value = 0
+    with patch("app.main.connect_redis", return_value=connection):
+        response = client.get("/metrics")
+    assert "notification_queue_depth 7.0" in response.text
+    assert "notification_worker_heartbeat_up 0.0" in response.text
+
+    with patch("app.main.connect_redis", side_effect=ConnectionError):
+        response = client.get("/metrics")
+    assert response.status_code == 200
+    assert "notification_queue_depth" not in response.text
+    assert "notification_worker_heartbeat_up" not in response.text
+
+
 # ---------------------------------------------------------------------------
 # GET /health/db
 # ---------------------------------------------------------------------------

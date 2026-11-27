@@ -184,6 +184,26 @@ def test_notification_throttling_requires_observed_provider_429s(provider_respon
     assert scorecard.passed == bool(provider_responses)
 
 
+@pytest.mark.parametrize(("scenario_id", "diagnosis", "metric", "observed"), [
+    ("scenario-orders-db-pool-exhaustion-002", "Orders database connection slots were exhausted", "orders_db_connection_rejections_1m", 4),
+    ("scenario-orders-service-latency-005", "Order processing exceeded its deadline", "orders_processing_timeouts_1m", 4),
+    ("scenario-notification-worker-crash-006", "Notification worker unavailable", "notification_worker_heartbeat_up", 0),
+    ("scenario-redis-queue-backlog-007", "Notification processing delay built a queue backlog", "notification_processing_delay_seconds_1m", 12),
+])
+def test_new_service_cases_require_their_causal_observation(scenario_id, diagnosis, metric, observed):
+    scenario = get_scenario(scenario_id)
+    prediction = {
+        "predicted_service": scenario.affected_service,
+        "predicted_root_cause": diagnosis,
+        "supporting_evidence_ids": ["evi-test"],
+    }
+    evidence = {"evidence_id": "evi-test", "source": "prometheus", "name": metric, "value": observed}
+    assert evaluate_rca_prediction(prediction, scenario, observed_evidence=[evidence]).passed
+    scorecard = evaluate_rca_prediction(prediction, scenario, observed_evidence=[dict(evidence, value=0 if observed else 1)])
+    assert scorecard.correctness == DiagnosisCorrectness.INCONCLUSIVE
+    assert not scorecard.passed
+
+
 @pytest.mark.parametrize("reached_service", [False, True])
 def test_payment_database_causal_credit_requires_database_error_from_reachable_service(reached_service):
     import httpx

@@ -31,3 +31,8 @@ notification_provider_responses_total = Counter(
     ["status_code"],
 )
 notification_provider_responses_total.labels(status_code="429")
+
+notification_processing_delay_seconds_total = Counter(
+    "notification_processing_delay_seconds_total",
+    "Seconds spent in the controlled notification job processing delay",
+)

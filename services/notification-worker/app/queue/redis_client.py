@@ -11,12 +11,13 @@ import redis as redis_lib
 from app import config
 
 
-def connect_redis() -> redis_lib.Redis:
+def connect_redis(**options) -> redis_lib.Redis:
     """Return a connected Redis client. Raises ConnectionError on failure."""
     client = redis_lib.Redis(
         host=config.REDIS_HOST,
         port=config.REDIS_PORT,
         decode_responses=True,
+        **options,
     )
     client.ping()  # fast connectivity check — raises if Redis is unreachable
     return client
