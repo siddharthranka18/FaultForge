@@ -116,7 +116,7 @@ class DiagnosticToolArguments(BaseModel):
     )
     query: Optional[str] = Field(
         None,
-        description="PromQL metric query expression to evaluate (e.g. 'payment_failure_rate', 'service_up')"
+        description='PromQL expression, e.g. rate(payment_failures_total[1m]) or up{job="payments-service"}'
     )
     time: Optional[str] = Field(
         None,

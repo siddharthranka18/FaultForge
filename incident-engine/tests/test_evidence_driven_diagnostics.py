@@ -49,7 +49,7 @@ from app.investigation import (
     InvestigationValidationError,
     LLMProvider,
 )
-from app.investigation.prompts import build_iterative_turn_prompt
+from app.investigation.prompts import AGENT_SYSTEM_INSTRUCTION, SYSTEM_INSTRUCTION, build_iterative_turn_prompt
 from app.clients.prometheus import (
     PrometheusClient,
     PrometheusQueryResult,
@@ -435,17 +435,19 @@ def test_legitimate_repeated_check_allowed_for_diagnostic_purpose():
 
 def test_successful_prometheus_query_returning_no_alerts_distinguished_from_failed():
     """Verify that 0 active alerts (success) is distinguished from a failed/unavailable Prometheus check."""
+    query = 'ALERTS{service="payments-service",alertstate="firing"}'
     # Case A: Successful query with 0 active alerts
     client_empty = MagicMock(spec=PrometheusClient)
     client_empty.query_sync.return_value = PrometheusQueryResult(
         success=True,
         status=PrometheusStatus.SUCCESS,
-        query='ALERTS{service="payments-service"}',
+        query=query,
         results=[],
     )
 
     tool_empty = CheckServiceAlertsTool(client=client_empty)
     obs_empty = tool_empty.execute(service_name="payments-service")
+    client_empty.query_sync.assert_called_once_with(query=query)
 
     assert obs_empty.success is True
     assert obs_empty.result["status"] == "no_matches"
@@ -458,7 +460,7 @@ def test_successful_prometheus_query_returning_no_alerts_distinguished_from_fail
     client_fail.query_sync.return_value = PrometheusQueryResult(
         success=False,
         status=PrometheusStatus.ERROR,
-        query='ALERTS{service="payments-service"}',
+        query=query,
         error_message="Prometheus internal server error: context deadline exceeded",
     )
 
@@ -473,6 +475,45 @@ def test_successful_prometheus_query_returning_no_alerts_distinguished_from_fail
     # Ensure clear behavioral distinction
     assert obs_empty.success != obs_fail.success
     assert obs_empty.observed_value != obs_fail.observed_value
+
+
+def test_prometheus_failed_scrape_is_distinct_from_no_matching_series():
+    query = 'up{job="payments-service"}'
+    client = MagicMock(spec=PrometheusClient)
+    client.query_sync.side_effect = [
+        PrometheusQueryResult(success=True, status=PrometheusStatus.SUCCESS, query=query),
+        PrometheusQueryResult(
+            success=True,
+            status=PrometheusStatus.SUCCESS,
+            query=query,
+            results=[PrometheusMetricSeries(metric={"__name__": "up", "job": "payments-service"}, value=0)],
+        ),
+    ]
+    tool = QueryPrometheusTool(client=client)
+
+    missing = tool.execute(query=query)
+    down = tool.execute(query=query)
+
+    assert missing.result["status"] == "no_matches"
+    assert missing.observed_value is None
+    assert "scrape_targets" not in missing.result
+    assert down.success and down.observed_value == 0
+    assert down.result["scrape_targets"] == {"scrape_succeeded": 0, "scrape_failed": 1}
+
+
+def test_iterative_prompt_uses_the_configured_notification_scrape_job():
+    prompt = build_iterative_turn_prompt(
+        context={"incident_id": "inc-1", "service": "notification-worker"},
+        trace=[],
+        available_tools=[],
+        current_turn=1,
+        max_turns=2,
+        accumulated_evidence=[],
+    )
+    assert 'up{job="notification-service"}' in prompt
+    for instructions in (SYSTEM_INSTRUCTION, AGENT_SYSTEM_INSTRUCTION):
+        assert "INCONCLUSIVE" in instructions
+        assert "observed symptoms" in instructions
 
 
 # ============================================================================

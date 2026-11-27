@@ -146,6 +146,7 @@ def test_partial_and_inconclusive_diagnosis_handling():
     scorecard_partial = evaluate_rca_prediction(partial_prediction, scenario)
     assert scorecard_partial.service_match is True
     assert scorecard_partial.correctness == DiagnosisCorrectness.PARTIAL
+    assert scorecard_partial.passed is False
     # In Phase 8, calibrated medium confidence with partial understanding is valid
     assert scorecard_partial.confidence_calibrated is True
 
@@ -158,8 +159,26 @@ def test_partial_and_inconclusive_diagnosis_handling():
     }
     scorecard_inconclusive = evaluate_rca_prediction(inconclusive_prediction, scenario)
     assert scorecard_inconclusive.correctness == DiagnosisCorrectness.INCONCLUSIVE
+    assert scorecard_inconclusive.passed is False
     assert scorecard_inconclusive.confidence_calibrated is True
     assert scorecard_inconclusive.high_confidence_and_correct is False
+
+
+def test_inconclusive_diagnosis_with_keyword_overlap_does_not_pass():
+    scenario = get_scenario("scenario-payment-provider-failure-001")
+    prediction = {
+        "predicted_service": "payments-service",
+        "predicted_root_cause": (
+            "Inconclusive: third-party gateway latency and response errors were not established as the cause."
+        ),
+        "confidence": "LOW",
+    }
+
+    scorecard = evaluate_rca_prediction(prediction, scenario)
+
+    assert scorecard.root_cause_keyword_match is True
+    assert scorecard.correctness == DiagnosisCorrectness.INCONCLUSIVE
+    assert scorecard.passed is False
 
 
 # ============================================================================

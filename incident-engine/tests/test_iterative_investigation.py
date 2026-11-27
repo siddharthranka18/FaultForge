@@ -766,18 +766,19 @@ def test_service_alias_handling_notification_worker():
         assert obs_hlth.result["is_healthy"] is True
 
     # 2. Alerts tool normalizes notification-worker to notification-service
+    query = 'ALERTS{service="notification-service",alertstate="firing"}'
     mock_client = MagicMock()
     mock_client.query_sync.return_value = PrometheusQueryResult(
         success=True,
         status=PrometheusStatus.SUCCESS,
-        query='ALERTS{service="notification-service"}',
+        query=query,
         results=[],
     )
     alerts_tool = CheckServiceAlertsTool(client=mock_client)
     obs_alrt = alerts_tool.execute(service_name="notification-worker")
     assert obs_alrt.success is True
     # Verify the query was made for canonical 'notification-service'
-    mock_client.query_sync.assert_called_once_with(query='ALERTS{service="notification-service"}')
+    mock_client.query_sync.assert_called_once_with(query=query)
     assert obs_alrt.result["service"] == "notification-service"
 
 

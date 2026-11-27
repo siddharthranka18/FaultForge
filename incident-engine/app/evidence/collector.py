@@ -1,3 +1,4 @@
+import json
 import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -86,8 +87,8 @@ def get_metric_queries_for_incident(service: str, alert_name: str) -> List[Metri
             ),
             MetricQueryDefinition(
                 name="service_up",
-                query='up{job=~".*payments.*"}',
-                description="Payments service reachability status",
+                query='up{job="payments-service"}',
+                description="Payments scrape status (1 = succeeded, 0 = failed)",
             ),
         ]
 
@@ -112,8 +113,8 @@ def get_metric_queries_for_incident(service: str, alert_name: str) -> List[Metri
             ),
             MetricQueryDefinition(
                 name="service_up",
-                query='up{job=~".*orders.*"}',
-                description="Orders service reachability status",
+                query='up{job="orders-service"}',
+                description="Orders scrape status (1 = succeeded, 0 = failed)",
             ),
         ]
 
@@ -149,19 +150,19 @@ def get_metric_queries_for_incident(service: str, alert_name: str) -> List[Metri
             ),
             MetricQueryDefinition(
                 name="service_up",
-                query='up{job=~".*notification.*"}',
-                description="Notification service reachability status",
+                query='up{job="notification-service"}',
+                description="Notification scrape status (1 = succeeded, 0 = failed)",
             ),
         ]
 
     # 4. Generic service fallback
     else:
-        job_selector = f'up{{job=~".*{svc}.*"}}' if svc else "up"
+        job_selector = f'up{{job={json.dumps(svc)}}}' if svc else "up"
         return [
             MetricQueryDefinition(
                 name="service_up",
                 query=job_selector,
-                description=f"Service reachability status for {service}",
+                description="Prometheus scrape status (1 = succeeded, 0 = failed)",
             ),
         ]
 

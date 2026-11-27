@@ -1,3 +1,4 @@
+import json
 import logging
 import uuid
 from typing import Any, Dict, List, Optional
@@ -21,7 +22,7 @@ SERVICE_ALIASES = {
 
 class CheckServiceAlertsTool(DiagnosticTool):
     """
-    Restricted read-only tool to inspect active and pending alert conditions for a service.
+    Restricted read-only tool to inspect firing alerts for a service.
     Queries ALERTS metric or alert endpoints in Prometheus.
     Guarantees read-only inspection; does not resolve, silence, or acknowledge alerts.
     """
@@ -36,7 +37,7 @@ class CheckServiceAlertsTool(DiagnosticTool):
     @property
     def description(self) -> str:
         return (
-            "Inspect active firing alerts for a specified service from Prometheus (e.g. ALERTS{service='payments-service'}). "
+            'Inspect firing alerts for a service (e.g. ALERTS{service="payments-service",alertstate="firing"}). '
             "Returns currently firing alert names, severity, state, and labels."
         )
 
@@ -81,7 +82,7 @@ class CheckServiceAlertsTool(DiagnosticTool):
 
         clean_service = service_name.strip()
         canonical_service = SERVICE_ALIASES.get(clean_service.lower(), clean_service)
-        promql = f'ALERTS{{service="{canonical_service}"}}'
+        promql = f'ALERTS{{service={json.dumps(canonical_service)},alertstate="firing"}}'
 
         try:
             query_result = self._client.query_sync(query=promql)

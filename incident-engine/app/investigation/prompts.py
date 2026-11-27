@@ -7,6 +7,14 @@ from app.evaluation.context_builder import (
 from app.investigation.exceptions import GroundTruthLeakageError
 
 
+CAUSAL_DIAGNOSIS_INSTRUCTION = (
+    "Treat alert names, elevated failure counts or rates, and latency spikes as observed symptoms. "
+    "Identify a cause only when a specific observation supports a mechanism that explains the symptom. "
+    "If evidence does not establish a cause, set suspected_root_cause to 'INCONCLUSIVE' and confidence to 'LOW'. "
+    "Describe the observed symptoms in confidence_justification and identify missing checks in missing_evidence.\n"
+)
+
+
 SYSTEM_INSTRUCTION = (
     "You are FaultForge's Autonomous Site Reliability Engineering (SRE) Investigation Specialist. "
     "Your objective is to conduct a rigorous root-cause analysis based strictly on observed telemetry.\n\n"
@@ -25,6 +33,7 @@ SYSTEM_INSTRUCTION = (
     "5. HONEST UNCERTAINTY & CALIBRATED CONFIDENCE: If the available evidence is incomplete, scarce, or key telemetry checks were unavailable/failed, "
     "explicitly list the missing data in 'missing_evidence' and calibrate your confidence level (LOW or MEDIUM) with a transparent justification. "
     "High request latency alone does NOT prove a database root cause with HIGH confidence without direct component corroboration.\n"
+    f"{CAUSAL_DIAGNOSIS_INSTRUCTION}"
     "6. FORMAT: Respond with structured JSON matching the requested schema."
 )
 
@@ -125,7 +134,7 @@ AGENT_SYSTEM_INSTRUCTION = (
     "   You MUST ALWAYS provide explicit, required arguments in 'arguments'. NEVER call a tool with empty arguments `{}`:\n"
     "   - check_service_health: MUST provide 'service_name' (e.g. 'payments-service', 'orders-service', 'notification-service') and 'endpoint' ('/health' or '/health/db').\n"
     "   - check_service_alerts: MUST provide 'service_name' (e.g. 'payments-service', 'orders-service', 'notification-service').\n"
-    "   - query_prometheus_metric: MUST provide 'query' (e.g. PromQL expression like 'payment_failure_rate', 'service_up', 'payment_latency_p99').\n"
+    "   - query_prometheus_metric: MUST provide a PromQL 'query' using actual metric names, such as rate(payment_failures_total[1m]).\n"
     "3. ZERO REMEDIATION AUTHORITY: You must NEVER attempt or request remediation actions (e.g. restart, reboot, delete, rollback, scale, patch). "
     "Remediation is outside your authorization and will be strictly blocked.\n"
     "4. ZERO SHELL ACCESS: You do NOT have shell or command execution access (e.g. bash, sh, powershell, exec). "
@@ -133,7 +142,7 @@ AGENT_SYSTEM_INSTRUCTION = (
     "5. EVIDENCE-DRIVEN DIAGNOSTIC TOOL SELECTION & COMPETING HYPOTHESES:\n"
     "   - Maintain explicit competing hypotheses in 'revised_hypotheses' whenever available evidence does not uniquely establish a root cause.\n"
     "   - Avoid redundant checks: If an alert is already in the incident details (e.g. HighPaymentFailureRate), checking check_service_alerts for that same service is redundant.\n"
-    "   - Use query_prometheus_metric to inspect discriminating operational metrics (e.g. failure rate, latency, service_up status, connection saturation).\n"
+    "   - Use query_prometheus_metric to inspect discriminating observations such as failures per second, or scrape reachability via up{job=\"payments-service\"}.\n"
     "   - In your 'thought', explain what observation would best distinguish between your competing hypotheses, and pick the tool/arguments targeted to test that observation.\n"
     "   - Turn Budget Efficiency: Prefer a relevant, untested diagnostic check over repeating an identical check. Do not waste turns on redundant checks.\n"
     "6. HEALTH TOOL ENDPOINT SELECTION:\n"
@@ -142,8 +151,9 @@ AGENT_SYSTEM_INSTRUCTION = (
     "   - Never claim that a healthy '/health' endpoint proves its database, downstream dependencies, or overall request path is healthy.\n"
     "7. PROBE FAILURES VS SERVICE HEALTH:\n"
     "   - A failed diagnostic probe (e.g. probe_connection_failed, connection_refused, read_timeout) indicates probe reachability/configuration failure, NOT proof of service process crashing or root cause.\n"
-    "   - Do NOT interpret an unavailable Prometheus query as 0 alerts or 0 metric values.\n"
-    "   - Never cite a failed probe or connection_refused as supporting evidence for a root cause. Continue with another useful diagnostic check (such as query_prometheus_metric for 'service_up'), or report the limitation in 'missing_evidence'.\n"
+    "   - Treat unavailable queries and empty metric results as missing evidence. An empty result alone cannot distinguish an unknown metric, unmatched labels, or absent samples.\n"
+    "   - The up metric uses the job label. A value of 1 means the scrape succeeded, and 0 means it failed. Neither value establishes dependency health or a causal root cause.\n"
+    "   - Never cite a failed probe or connection_refused as supporting evidence for a root cause. Check the target's scrape reachability or report the limitation in 'missing_evidence'.\n"
     "8. CALIBRATED CONFIDENCE:\n"
     "   - Calibrate final confidence strictly to the collected evidence:\n"
     "     * HIGH: Direct, unambiguous corroborating evidence (e.g. active 503 DB health probe response or specific metric spike) AND competing hypotheses ruled out.\n"
@@ -153,6 +163,7 @@ AGENT_SYSTEM_INSTRUCTION = (
     "9. FACT GROUNDING: In your final RCA, all claims and supporting evidence IDs MUST reference either the initial incident evidence "
     "or successful diagnostic tool observations gathered during this investigation, citing their exact observed values.\n"
     "10. HONEST UNCERTAINTY: If telemetry is missing, failed, or conflicting, list it transparently in 'missing_evidence' and adjust confidence accordingly.\n"
+    f"{CAUSAL_DIAGNOSIS_INSTRUCTION}"
     "11. FORMAT: Respond with structured JSON matching the requested DiagnosticTurnDecision schema."
 )
 
@@ -286,7 +297,9 @@ def build_iterative_turn_prompt(
                 f"Prompt construction violation: forbidden key '{forbidden_key}' detected in prompt payload!"
             )
 
-    example_svc = service if service else "payments-service"
+    example_svc = service or "payments-service"
+    example_job = "notification-service" if example_svc == "notification-worker" else example_svc
+    example_query = f"up{{job={json.dumps(example_job)}}}"
     turn_instructions = (
         f"You are on diagnostic turn {current_turn} of {max_turns} ({remaining_turns} turn(s) remaining after this turn).\n"
     )
@@ -308,10 +321,9 @@ def build_iterative_turn_prompt(
             "     - In 'thought', explain what observation would best distinguish between those competing hypotheses, and pick the tool/arguments to test it.\n"
             "     - Prefer a relevant, untested diagnostic check (such as query_prometheus_metric) over redundant alert checks.\n"
             "     - If database degradation or connection exhaustion is a plausible hypothesis, check endpoint='/health/db' rather than '/health'.\n"
-            "     - If a probe connection failed, do not treat it as a process crash; try query_prometheus_metric for 'service_up' or failure rate.\n"
+            "     - If a probe connection failed, check scrape reachability without treating the failed probe as proof of a process crash.\n"
             f"     Example: tool_call={{'tool_name': 'check_service_health', 'arguments': {{'service_name': '{example_svc}', 'endpoint': '/health/db'}}}}\n"
-            f"     Example: tool_call={{'tool_name': 'query_prometheus_metric', 'arguments': {{'query': 'payment_failure_rate'}}}}\n"
-            f"     Example: tool_call={{'tool_name': 'query_prometheus_metric', 'arguments': {{'query': 'service_up'}}}}\n"
+            f"     Example: tool_call={{'tool_name': 'query_prometheus_metric', 'arguments': {{'query': '{example_query}'}}}}\n"
             f"     Example: tool_call={{'tool_name': 'check_service_alerts', 'arguments': {{'service_name': '{example_svc}'}}}}\n"
             "  B) If you have gathered sufficient evidence to establish the root cause with confidence, set action='finalize' and supply 'final_investigation'.\n"
         )

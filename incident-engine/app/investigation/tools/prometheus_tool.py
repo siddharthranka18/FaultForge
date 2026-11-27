@@ -34,10 +34,10 @@ class QueryPrometheusTool(DiagnosticTool):
     def description(self) -> str:
         return (
             "Execute a safe, read-only PromQL query against Prometheus to retrieve current metric values, "
-            "rates, or failure counts. Common metrics: 'payment_failure_rate', 'order_failure_rate', "
-            "'service_up', 'payment_latency_p99', 'postgres_active_connections', 'notification_retry_rate', "
-            "'orders_failed_total', 'payment_failures_total'. "
-            "Returns status, evaluated value, series count, and timestamp."
+            "rates, or failure counts. Use rate(payment_failures_total[1m]), rate(orders_failed_total[1m]), "
+            "rate(notifications_failed_total[1m]), or rate(notification_retries_total[1m]) for events per second. "
+            'Use up{job="payments-service"} for scrape reachability. Other configured jobs are orders-service and notification-service. '
+            "A failed scrape is different from an empty result. A successful scrape does not verify dependency health."
         )
 
     @property
@@ -47,7 +47,7 @@ class QueryPrometheusTool(DiagnosticTool):
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "The PromQL metric query expression to evaluate (e.g. 'payment_failure_rate', 'service_up', 'orders_failed_total')",
+                    "description": 'PromQL expression, e.g. rate(orders_failed_total[1m]) or up{job="orders-service"}',
                 },
                 "time": {
                     "type": "string",
@@ -68,7 +68,7 @@ class QueryPrometheusTool(DiagnosticTool):
                 success=False,
                 result={
                     "status": "invalid_arguments",
-                    "error": "Missing required argument 'query'. You must specify a non-empty PromQL metric query (e.g. 'payment_failure_rate', 'service_up').",
+                    "error": "Missing required argument 'query'. Supply a non-empty PromQL expression, such as rate(payment_failures_total[1m]).",
                 },
                 observed_value=None,
                 metric_name="prometheus_query",
@@ -105,6 +105,12 @@ class QueryPrometheusTool(DiagnosticTool):
                     "first_value": first_val,
                     "series": series_data[:5],  # Cap output to top 5 series to keep context concise
                 }
+                scrape_values = [s.value for s in query_result.results if s.metric_name == "up"]
+                if scrape_values:
+                    obs_result["scrape_targets"] = {
+                        "scrape_succeeded": scrape_values.count(1),
+                        "scrape_failed": scrape_values.count(0),
+                    }
                 observed_value = first_val
                 success = True
                 error_msg = None
@@ -116,7 +122,10 @@ class QueryPrometheusTool(DiagnosticTool):
                     "series_count": 0,
                     "first_value": None,
                     "series": [],
-                    "message": "Query executed successfully; zero matching metric series returned",
+                    "message": (
+                        "Query returned no matching series. The metric may be absent, labels may not match, "
+                        "or samples may be unavailable at the evaluation time. No metric value was observed."
+                    ),
                 }
                 observed_value = None
                 success = True

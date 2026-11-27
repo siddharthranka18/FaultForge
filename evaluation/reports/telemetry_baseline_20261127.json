@@ -1,0 +1,45 @@
+{
+  "date": "2026-11-27",
+  "branch": "main",
+  "baseline_commit": "17ada07",
+  "starting_test_result": {
+    "passed": 152,
+    "skipped": 2,
+    "skip_reason": "Prometheus was unreachable before Docker Desktop started."
+  },
+  "post_change_test_result": {
+    "passed": 157,
+    "skipped": 0,
+    "warnings": 1,
+    "command": ".venv/Scripts/python.exe -m pytest tests -p no:cacheprovider -q -rs (from incident-engine)"
+  },
+  "configured_gemini_model": "gemini-3.5-flash-lite",
+  "scrape_targets": [
+    {"job": "prometheus", "instance": "localhost:9090", "health": "up"},
+    {"job": "orders-service", "instance": "host.docker.internal:8001", "health": "up"},
+    {"job": "payments-service", "instance": "host.docker.internal:8002", "health": "up"},
+    {"job": "notification-service", "instance": "host.docker.internal:8003", "health": "up"}
+  ],
+  "custom_counters_by_job": {
+    "orders-service": ["orders_created_total", "orders_failed_total"],
+    "payments-service": ["payments_created_total", "payments_creation_failed_total", "payment_attempts_total", "payments_success_total", "payment_failures_total"],
+    "notification-service": ["notifications_queued_total", "notifications_queue_failed_total", "notifications_processed_total", "notifications_failed_total", "notification_retries_total"]
+  },
+  "alert_rules": {
+    "healthy": ["HighOrderFailureRate", "HighPaymentFailureRate", "HighNotificationFailureRate", "ExcessiveNotificationRetries"],
+    "state": "inactive during observation"
+  },
+  "telemetry_smoke": [
+    {"query": "up{job=\"payments-service\"}", "status": "success", "value": 1},
+    {"query": "rate(payment_failures_total[1m])", "status": "success", "value": 0, "unit": "failures per second"},
+    {"query": "service_up", "status": "no_matches", "value": null},
+    {"query": "ALERTS{service=\"notification-service\",alertstate=\"firing\"}", "status": "no_matches", "firing_alerts_count": 0}
+  ],
+  "additional_queries_without_series": ["payment_failure_rate", "order_failure_rate", "payment_latency_p99", "postgres_active_connections", "notification_retry_rate"],
+  "runtime_limitations": [
+    "The PostgreSQL connection at 127.0.0.1:5433 reached native Windows PostgreSQL. The payments and notification databases exist inside the Docker container but are missing from the Windows instance.",
+    "Redis and Incident Engine health checks succeeded. The Incident Engine API was started with background polling disabled for this audit.",
+    "Notification metrics came from the API's multiprocess registry. The notification consumer and fresh delivery jobs were outside this smoke test.",
+    "This audit exercised the diagnostic tools directly against live Prometheus. Gemini and fault-injection scenarios were not exercised."
+  ]
+}

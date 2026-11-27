@@ -259,7 +259,7 @@ def evaluate_rca_prediction(
     else:
         coverage = 0.0
 
-    passed = service_match and (correctness == DiagnosisCorrectness.CORRECT or (correctness == DiagnosisCorrectness.PARTIAL and coverage >= 0.5) or keyword_match)
+    passed = correctness == DiagnosisCorrectness.CORRECT
 
     # 7. Confidence calibration check
     high_confidence_and_correct = (confidence_str == "HIGH" and correctness == DiagnosisCorrectness.CORRECT)
