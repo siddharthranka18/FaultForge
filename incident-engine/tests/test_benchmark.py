@@ -80,17 +80,57 @@ def test_correct_root_cause_evaluation():
         "predicted_service": "payments-service",
         "predicted_root_cause": "Third-party payment gateway latency spike and HTTP 503 response errors causing transaction processing failures",
         "confidence": "HIGH",
-        "confidence_justification": "Directly confirmed by /health/db being healthy and high payment failure rate",
+        "confidence_justification": "The payment service logged a 503 from the upstream gateway",
         "identified_evidence": ["payment_failure_rate > 0.05", "payments_success_total dropping to near zero"],
+        "supporting_evidence_ids": ["evi-gateway-503"],
     }
 
-    scorecard = evaluate_rca_prediction(correct_prediction, scenario)
+    scorecard = evaluate_rca_prediction(
+        correct_prediction,
+        scenario,
+        observed_evidence=[{
+            "evidence_id": "evi-gateway-503",
+            "evidence_type": "log",
+            "source": "payments-service",
+            "name": "payment_gateway_response",
+            "value": {"status_code": 503, "request_id": "payment-test-request"},
+        }],
+    )
     assert scorecard.service_match is True
     assert scorecard.correctness == DiagnosisCorrectness.CORRECT
     assert scorecard.passed is True
     assert scorecard.confidence == "HIGH"
     assert scorecard.confidence_calibrated is True
     assert scorecard.high_confidence_and_correct is True
+
+
+@pytest.mark.parametrize(
+    ("status_code", "cited_id", "validation_passed"),
+    [(200, "evi-gateway", True), (503, "evi-other", True), (503, "evi-gateway", False)],
+)
+def test_payment_provider_claim_needs_valid_cited_503_observation(status_code, cited_id, validation_passed):
+    evidence = {
+        "evidence_id": "evi-gateway",
+        "evidence_type": "log",
+        "source": "payments-service",
+        "name": "payment_gateway_response",
+        "value": {"status_code": status_code},
+    }
+    prediction = {
+        "predicted_service": "payments-service",
+        "predicted_root_cause": "Payment gateway HTTP 503 responses caused the failed payments",
+        "confidence": "HIGH",
+        "supporting_evidence": [{"evidence_id": cited_id, "observed_value": {"status_code": 503}}],
+        "validation": {"is_valid": validation_passed},
+    }
+
+    scorecard = evaluate_rca_prediction(
+        prediction, PAYMENT_PROVIDER_FAILURE_SCENARIO, observed_evidence=[evidence]
+    )
+
+    assert scorecard.correctness == DiagnosisCorrectness.INCONCLUSIVE
+    assert scorecard.passed is False
+    assert scorecard.confidence_calibrated is False
 
 
 # ============================================================================
@@ -179,6 +219,38 @@ def test_inconclusive_diagnosis_with_keyword_overlap_does_not_pass():
     assert scorecard.root_cause_keyword_match is True
     assert scorecard.correctness == DiagnosisCorrectness.INCONCLUSIVE
     assert scorecard.passed is False
+
+
+def test_live_payment_smoke_diagnosis_is_inconclusive():
+    observations = [
+        {"evidence_id": "evi-metric-20261127140523-9269e5", "name": "payment_failures_total", "value": 8},
+        {"evidence_id": "evi-metric-20261127140523-7b081c", "name": "payment_attempts_total", "value": 8},
+        {"evidence_id": "evi-metric-20261127140524-3af829", "name": "payments_success_total", "value": 0},
+        {"evidence_id": "evi-metric-20261127140524-a92e0c", "name": "payment_failure_rate", "value": 0.13},
+        {"evidence_id": "evi-diag-hlth-1d9f4380", "name": "payments-service_health", "value": {"status_code": 200}},
+        {"evidence_id": "evi-diag-alrt-6b13a3d6", "name": "payments-service_active_alerts", "value": 1},
+    ]
+    prediction = {
+        "predicted_service": "payments-service",
+        "investigation": {
+            "suspected_root_cause": (
+                "External payment gateway integration failure or internal transaction handling error causing "
+                "100% payment processing failures while the database remains fully connected."
+            ),
+            "confidence": "MEDIUM",
+            "supporting_evidence_ids": [record["evidence_id"] for record in observations],
+        },
+        "validation": {"is_valid": True},
+    }
+
+    scorecard = evaluate_rca_prediction(
+        prediction, PAYMENT_PROVIDER_FAILURE_SCENARIO, observed_evidence=observations
+    )
+
+    assert scorecard.correctness == DiagnosisCorrectness.INCONCLUSIVE
+    assert scorecard.passed is False
+    assert scorecard.confidence_calibrated is False
+    assert "No cited observation" in scorecard.notes
 
 
 # ============================================================================
@@ -524,7 +596,8 @@ def test_existing_investigation_api_compatibility():
     assert isinstance(legacy_score, RCAScorecard)
     assert legacy_score.service_match is True
     assert legacy_score.root_cause_keyword_match is True
-    assert legacy_score.passed is True
+    assert legacy_score.correctness == DiagnosisCorrectness.INCONCLUSIVE
+    assert legacy_score.passed is False
 
 
 # ============================================================================
@@ -645,15 +718,8 @@ def test_mock_provider_ground_truth_leakage_and_context_isolation():
     assert result["confidence"] == "HIGH"
 
 
-def test_evaluator_keyword_matching_limitations():
-    """
-    Verify evaluator behavior:
-    1. Evaluator rewards keyword presence (required_keywords) matching the ground truth.
-    2. Lexical keyword presence alone cannot distinguish a correct causal claim from a
-       negated or syntactically inverted claim that still contains the required tokens.
-    This demonstrates why 7/7 mock accuracy indicates deterministic mock alignment,
-    not real-world diagnostic intelligence.
-    """
+def test_inverted_gateway_claim_without_causal_evidence_does_not_pass():
+    """Tokens from the cause cannot replace a cited record of a gateway failure."""
     scenario = get_scenario("scenario-payment-provider-failure-001")
     assert scenario is not None
     assert "required_keywords" in scenario.metadata
@@ -667,8 +733,7 @@ def test_evaluator_keyword_matching_limitations():
         "confidence": "HIGH",
     }
     scorecard = evaluate_rca_prediction(inverted_claim_prediction, scenario)
-    # Because 'payment' and 'gateway' are present as substrings, the keyword matcher evaluates as CORRECT
-    assert scorecard.correctness == DiagnosisCorrectness.CORRECT
-    # This proves lexical matching rewards keyword presence rather than semantic causality
+    assert scorecard.correctness == DiagnosisCorrectness.INCONCLUSIVE
+    assert scorecard.passed is False
 
 

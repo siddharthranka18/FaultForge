@@ -248,8 +248,19 @@ def test_evaluation_scoring_against_ground_truth():
         "predicted_service": "payments-service",
         "predicted_root_cause": "Third-party payment gateway latency spike and HTTP 503 response errors",
         "identified_evidence": ["payment_failure_rate > 0.05", "payments_success_total dropping"],
+        "supporting_evidence_ids": ["evi-gateway-503"],
     }
-    scorecard_good = evaluate_rca_prediction(good_prediction, scenario)
+    scorecard_good = evaluate_rca_prediction(
+        good_prediction,
+        scenario,
+        observed_evidence=[{
+            "evidence_id": "evi-gateway-503",
+            "evidence_type": "log",
+            "source": "payments-service",
+            "name": "payment_gateway_response",
+            "value": {"status_code": 503},
+        }],
+    )
     assert scorecard_good.service_match is True
     assert scorecard_good.root_cause_keyword_match is True
     assert scorecard_good.passed is True

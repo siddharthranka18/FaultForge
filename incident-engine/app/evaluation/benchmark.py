@@ -776,6 +776,7 @@ class BenchmarkRunner:
                 prediction=investigation_result,
                 ground_truth=scenario,
                 duration_ms=elapsed_ms,
+                observed_evidence=context.get("observed_evidence"),
             )
         except Exception as eval_exc:
             scorecard = evaluate_rca_prediction(

@@ -44,6 +44,13 @@ PAYMENT_PROVIDER_FAILURE_SCENARIO = ScenarioGroundTruth(
         "tags": ["payments", "third-party", "gateway", "outage"],
         "required_keywords": ["payment", "gateway"],
         "partial_keywords": ["timeout", "latency", "external", "third-party", "provider", "503"],
+        "causal_evidence": {
+            "evidence_type": "log",
+            "source": "payments-service",
+            "name": "payment_gateway_response",
+            "value": {"status_code": 503},
+        },
+        "causal_claim_keywords": ["503"],
     },
 )
 

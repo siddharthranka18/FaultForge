@@ -7,11 +7,11 @@ load_dotenv()
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
-    "postgresql://faultforge:faultforge_dev@127.0.0.1:5433/faultforge_incidents"
+    "postgresql://faultforge:faultforge_dev@127.0.0.1:15433/faultforge_incidents"
 )
 DATABASE_ADMIN_URL = os.getenv(
     "DATABASE_ADMIN_URL",
-    "postgresql://faultforge:faultforge_dev@127.0.0.1:5433/postgres"
+    "postgresql://faultforge:faultforge_dev@127.0.0.1:15433/postgres"
 )
 
 def create_database_if_not_exists():

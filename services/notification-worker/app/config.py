@@ -3,7 +3,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-DATABASE_URL: str = os.getenv("DATABASE_URL", "postgresql://faultforge:faultforge_dev@127.0.0.1:5433/faultforge_notifications")
+DATABASE_URL: str = os.getenv("DATABASE_URL", "postgresql://faultforge:faultforge_dev@127.0.0.1:15433/faultforge_notifications")
 
 REDIS_HOST: str = os.getenv("REDIS_HOST", "127.0.0.1")
 REDIS_PORT: int = int(os.getenv("REDIS_PORT", "6379"))

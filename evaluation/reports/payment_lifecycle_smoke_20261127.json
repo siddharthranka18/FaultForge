@@ -1,0 +1,38 @@
+{
+  "date": "2026-11-27",
+  "baseline_commit": "ae806cc",
+  "database": {
+    "docker_endpoint": "127.0.0.1:15433",
+    "retained_volume": "faultforge-postgres-data",
+    "verified_health_checks": ["payments-service", "notification-worker", "incident-engine"],
+    "smoke_incident_schema": "payment_smoke_20261127",
+    "incident_engine_restored_to_normal_schema": true
+  },
+  "fault": {
+    "method": "Payment process endpoint with simulate_failure=true for each synthetic payment",
+    "failed_payment_ids": [39, 40, 41, 42, 43, 44, 45, 46],
+    "successful_recovery_payment_id": 47
+  },
+  "detection": {
+    "prometheus_alert": "HighPaymentFailureRate",
+    "observed_firing_rate_per_second": 0.14497824005042975,
+    "incident_id": "inc-payments-service-20261127140521-3f4e70",
+    "opened_by_poller": true,
+    "snapshot_evidence_count": 5,
+    "snapshot_metric_names": ["payment_failures_total", "payment_attempts_total", "payments_success_total", "payment_failure_rate", "service_up"],
+    "alert_cleared": true,
+    "final_incident_status": "RESOLVED",
+    "resolved_by_poller": true
+  },
+  "investigation": {
+    "model": "gemini-3.5-flash-lite",
+    "mode": "iterative",
+    "turns": 4,
+    "http_status": 200,
+    "evidence_validation": "VALID",
+    "causal_acceptance": "failed",
+    "confidence": "MEDIUM",
+    "summary": "Gemini offered a gateway integration failure or an internal transaction error. The database health check returned HTTP 200, the gateway error metric query returned no matching series, and the alert confirmed the failure symptom. This evidence did not distinguish the proposed causes.",
+    "catalog_evaluator_cross_check": "The existing provider-failure rubric marked the diagnosis text CORRECT and passed it. The smoke used the per-request simulator and did not reproduce a real provider 503 or latency fault."
+  }
+}

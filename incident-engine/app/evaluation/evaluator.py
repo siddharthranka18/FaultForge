@@ -81,12 +81,27 @@ class RCAScorecard(BaseModel):
     error_message: Optional[str] = Field(None, description="Error detail if an infrastructure or execution failure occurred")
 
 
+def _matches_causal_observation(record: Dict[str, Any], rule: Dict[str, Any]) -> bool:
+    for field, expected in rule.items():
+        observed = record.get(field)
+        if isinstance(expected, dict):
+            if not isinstance(observed, dict) or any(
+                observed.get(key) != value for key, value in expected.items()
+            ):
+                return False
+        elif observed != expected:
+            return False
+    return True
+
+
 def evaluate_rca_prediction(
     prediction: Union[Dict[str, Any], Any],
     ground_truth: ScenarioGroundTruth,
     duration_ms: Optional[float] = None,
     failure_stage: FailureStage = FailureStage.NONE,
     error_message: Optional[str] = None,
+    *,
+    observed_evidence: Optional[List[Dict[str, Any]]] = None,
 ) -> RCAScorecard:
     """
     Evaluate and score an RCA agent's diagnosis against known scenario Ground Truth.
@@ -95,7 +110,10 @@ def evaluate_rca_prediction(
     - CORRECT: Correct target service and matching causal mechanism.
     - PARTIAL: Correct service or general failure domain, but incomplete causal explanation.
     - INCORRECT: Wrong service or wrong root cause mechanism.
-    - INCONCLUSIVE: Agent declared diagnosis inconclusive, scarce evidence, or unknown cause.
+    - INCONCLUSIVE: Unknown cause or insufficient cited evidence to support the diagnosis.
+
+    Pass evidence from the telemetry snapshot separately from the agent's response. For scenarios
+    with a causal evidence rule, agent claims and evidence IDs alone cannot satisfy the rule.
 
     Also calculates:
     - Evidence quality and grounding validation.
@@ -137,6 +155,7 @@ def evaluate_rca_prediction(
                 "confidence": getattr(inv.confidence, "value", str(inv.confidence)),
                 "confidence_justification": inv.confidence_justification,
                 "supporting_evidence_ids": inv.supporting_evidence_ids,
+                "supporting_evidence": inv.supporting_evidence,
             })
     elif isinstance(prediction, dict):
         pred_dict = dict(prediction)
@@ -149,6 +168,7 @@ def evaluate_rca_prediction(
             pred_dict["confidence"] = inv.get("confidence")
             pred_dict["confidence_justification"] = inv.get("confidence_justification")
             pred_dict["supporting_evidence_ids"] = inv.get("supporting_evidence_ids")
+            pred_dict["supporting_evidence"] = inv.get("supporting_evidence")
 
     # 2. Extract fields
     pred_svc = (
@@ -219,6 +239,24 @@ def evaluate_rca_prediction(
     matched_words = [w for w in key_words if w in pred_rc]
     keyword_match = len(matched_words) >= min(2, len(key_words)) if key_words else False
 
+    causal_evidence = metadata.get("causal_evidence")
+    cited_ids = set(pred_dict.get("supporting_evidence_ids") or [])
+    for citation in pred_dict.get("supporting_evidence") or []:
+        citation_id = citation.get("evidence_id") if isinstance(citation, dict) else getattr(citation, "evidence_id", None)
+        if citation_id:
+            cited_ids.add(citation_id)
+    validation_failed = (
+        validation_summary.get("is_valid") is False if isinstance(validation_summary, dict)
+        else getattr(validation_summary, "is_valid", None) is False
+    )
+    causal_support = bool(causal_evidence) and not validation_failed and any(
+        record.get("evidence_id") in cited_ids
+        and (record.get("metadata") or {}).get("success") is not False
+        and _matches_causal_observation(record, causal_evidence)
+        for record in observed_evidence or []
+    )
+    missing_causal_support = False
+
     # 5. Determine correctness
     if is_explicitly_inconclusive:
         correctness = DiagnosisCorrectness.INCONCLUSIVE
@@ -232,7 +270,12 @@ def evaluate_rca_prediction(
         else:
             has_required_match = keyword_match
 
-        if has_required_match:
+        if has_required_match and causal_evidence and not causal_support:
+            correctness = DiagnosisCorrectness.INCONCLUSIVE
+            missing_causal_support = True
+        elif has_required_match and not all(term in pred_rc for term in metadata.get("causal_claim_keywords", [])):
+            correctness = DiagnosisCorrectness.PARTIAL
+        elif has_required_match:
             correctness = DiagnosisCorrectness.CORRECT
         else:
             # Check for partial correctness
@@ -263,11 +306,13 @@ def evaluate_rca_prediction(
 
     # 7. Confidence calibration check
     high_confidence_and_correct = (confidence_str == "HIGH" and correctness == DiagnosisCorrectness.CORRECT)
-    if confidence_str == "HIGH":
+    if correctness == DiagnosisCorrectness.INCONCLUSIVE:
+        confidence_calibrated = confidence_str == "LOW"
+    elif confidence_str == "HIGH":
         confidence_calibrated = (correctness == DiagnosisCorrectness.CORRECT)
     elif confidence_str in ("MEDIUM", "LOW"):
         # Moderate/Low confidence is calibrated if diagnosis was not a confident wrong answer
-        confidence_calibrated = (correctness in (DiagnosisCorrectness.CORRECT, DiagnosisCorrectness.PARTIAL, DiagnosisCorrectness.INCONCLUSIVE))
+        confidence_calibrated = correctness in (DiagnosisCorrectness.CORRECT, DiagnosisCorrectness.PARTIAL)
     else:
         confidence_calibrated = False
 
@@ -348,6 +393,8 @@ def evaluate_rca_prediction(
         f"Matched {len(matched_words)}/{len(key_words)} key concepts. "
         f"Confidence: {confidence_str or 'N/A'} (Calibrated: {confidence_calibrated})."
     )
+    if missing_causal_support:
+        notes += " No cited observation established the scenario's causal mechanism."
 
     return RCAScorecard(
         scenario_id=ground_truth.scenario_id,

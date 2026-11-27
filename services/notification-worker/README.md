@@ -42,7 +42,7 @@ Orders / Payments
 
 | Variable | Default | Description |
 |---|---|---|
-| `DATABASE_URL` | `postgresql://faultforge:faultforge_dev@127.0.0.1:5433/faultforge_notifications` | PostgreSQL connection string |
+| `DATABASE_URL` | `postgresql://faultforge:faultforge_dev@127.0.0.1:15433/faultforge_notifications` | PostgreSQL connection string |
 | `REDIS_HOST` | `127.0.0.1` | Redis host |
 | `REDIS_PORT` | `6379` | Redis port |
 | `REDIS_QUEUE` | `notification_jobs` | Redis list name |
