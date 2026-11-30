@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from enum import Enum
 import json
 import math
+import re
 from typing import Any, Dict, List, Optional, Union
 from pydantic import BaseModel, Field, ConfigDict
 
@@ -98,6 +99,15 @@ def _matches_causal_observation(record: Dict[str, Any], rule: Dict[str, Any]) ->
         elif observed != expected:
             return False
     return True
+
+
+SERVICE_ALIASES = {
+    "payments": "payments-service",
+    "orders": "orders-service",
+    "notification": "notification-service",
+    "notifications": "notification-service",
+    "notification-worker": "notification-service",
+}
 
 
 def evaluate_rca_prediction(
@@ -208,7 +218,7 @@ def evaluate_rca_prediction(
             pass
 
     target_svc = ground_truth.affected_service.lower().strip()
-    service_match = bool(pred_svc and (pred_svc in target_svc or target_svc in pred_svc))
+    service_match = bool(pred_svc) and SERVICE_ALIASES.get(pred_svc, pred_svc) == SERVICE_ALIASES.get(target_svc, target_svc)
 
     raw_conf = pred_dict.get("confidence")
     confidence_str = (
@@ -235,6 +245,16 @@ def evaluate_rca_prediction(
     metadata = ground_truth.metadata or {}
     required_keywords = [k.lower() for k in metadata.get("required_keywords", [])]
     partial_keywords = [k.lower() for k in metadata.get("partial_keywords", [])]
+    # Explicit statements about restored health belong to recovery, not the fault.
+    causal_clauses = [
+        clause for clause in re.split(r"[.!?;]", pred_rc)
+        if not re.search(r"\b(?:after recovery|after restoration|once restored|now)\b", clause)
+    ]
+    contradicted_cause = any(
+        re.search(pattern, clause)
+        for pattern in metadata.get("contradicted_cause_patterns", [])
+        for clause in causal_clauses
+    )
 
     # Token overlap check (ignoring short tokens and service names)
     svc_tokens = set(target_svc.replace("-", " ").replace("_", " ").split())
@@ -269,6 +289,8 @@ def evaluate_rca_prediction(
     if is_explicitly_inconclusive:
         correctness = DiagnosisCorrectness.INCONCLUSIVE
     elif not service_match:
+        correctness = DiagnosisCorrectness.INCORRECT
+    elif contradicted_cause:
         correctness = DiagnosisCorrectness.INCORRECT
     else:
         # Service matches: evaluate root cause causality
@@ -403,6 +425,8 @@ def evaluate_rca_prediction(
     )
     if missing_causal_support:
         notes += " No cited observation established the scenario's causal mechanism."
+    if contradicted_cause:
+        notes += " The diagnosis explicitly contradicts the scenario's causal mechanism."
 
     return RCAScorecard(
         scenario_id=ground_truth.scenario_id,

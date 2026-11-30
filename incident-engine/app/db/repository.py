@@ -264,6 +264,22 @@ def get_all_ingested_episode_ids() -> Set[str]:
             rows = cur.fetchall()
             return {r[0] for r in rows if r[0]}
 
+
+def get_open_prometheus_incidents() -> List[Dict[str, str]]:
+    """Find open incidents with a recorded Prometheus episode for restart recovery."""
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute("""
+            SELECT i.incident_id, i.service, i.alert_name
+            FROM incidents i
+            WHERE i.status = 'OPEN' AND EXISTS (
+                SELECT 1 FROM incident_alerts a
+                WHERE a.incident_id = i.incident_id
+                  AND a.raw_payload->>'source' = 'prometheus_poller'
+                  AND a.raw_payload->>'episode_id' IS NOT NULL
+            );
+        """)
+        return [dict(incident_id=key, service=service, alert_name=alert) for key, service, alert in cur.fetchall()]
+
 def create_incident_evidence(
     incident_id: str,
     evidence_type: str,

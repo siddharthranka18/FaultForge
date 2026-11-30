@@ -7,9 +7,14 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.detection.poller import PrometheusAlertPoller, poller as global_poller
 from app.db.repository import (
+    create_incident,
+    create_incident_alert,
+    create_incident_evidence,
     get_active_incident_by_service_alert,
     get_incident_by_id,
     get_alerts_by_incident_id,
+    get_evidence_by_incident_id,
+    get_open_prometheus_incidents,
 )
 from app.incident.manager import resolve_incident_by_id
 
@@ -422,6 +427,79 @@ async def test_prometheus_polling_failure_does_not_resolve_incidents():
     assert persisted["status"] == "OPEN"
     assert persisted["resolved_at"] is None
     assert persisted["occurrences"] == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("first_snapshot", ["firing", "cleared"])
+async def test_restart_recovers_persisted_incident_and_preserves_evidence(first_snapshot):
+    service = f"srv-restart-{uuid.uuid4().hex[:6]}"
+    alert_name = "RestartLifecycle"
+    alert = {
+        "labels": {"service": service, "alertname": alert_name, "instance": "local"},
+        "state": "firing",
+        "activeAt": "2026-09-25T01:20:00Z",
+    }
+    initial = PrometheusAlertPoller()
+    with patch.object(initial, "_fetch_alerts", new_callable=AsyncMock, return_value=[alert]):
+        assert (await initial.poll_cycle())["ingested"] == 1
+    incident_id = get_active_incident_by_service_alert(service, alert_name)["incident_id"]
+    saved = create_incident_evidence(
+        incident_id=incident_id, evidence_type="metric", source="prometheus", name="worker_load", value=5,
+    )
+    webhook_id = f"inc-webhook-{uuid.uuid4().hex[:6]}"
+    create_incident(incident_id=webhook_id, service=service, alert_name="WebhookOnly", severity="warning", title="Webhook event")
+    create_incident_alert(incident_id=webhook_id, service=service, alert_name="WebhookOnly", severity="warning", status="firing")
+
+    restarted = PrometheusAlertPoller(enabled=True)
+    with (
+        patch.object(restarted, "_run_loop", new_callable=AsyncMock),
+        patch("app.detection.poller.get_open_prometheus_incidents", side_effect=lambda: [
+            item for item in get_open_prometheus_incidents() if item["service"] == service
+        ]),
+    ):
+        restarted.start()
+        try:
+            with patch.object(restarted, "_fetch_alerts", new_callable=AsyncMock) as fetch:
+                fetch.side_effect = httpx.ConnectError("Prometheus unavailable after restart")
+                assert (await restarted.poll_cycle())["error"]
+                assert get_incident_by_id(incident_id)["status"] == "OPEN"
+
+                fetch.side_effect = None
+                if first_snapshot == "firing":
+                    fetch.return_value = [alert, alert]
+                    assert (await restarted.poll_cycle())["ingested"] == 0
+                    assert get_incident_by_id(incident_id)["status"] == "OPEN"
+
+                fetch.return_value = []
+                result = await restarted.poll_cycle()
+                assert result["error"] is None
+                assert result["resolved"] == 1
+        finally:
+            await restarted.stop()
+
+    incident = get_incident_by_id(incident_id)
+    assert incident["status"] == "RESOLVED"
+    assert incident["occurrences"] == 1
+    assert get_incident_by_id(webhook_id)["status"] == "OPEN"
+    assert len(get_alerts_by_incident_id(incident_id)) == 1
+    assert [item["evidence_id"] for item in get_evidence_by_incident_id(incident_id)] == [saved["evidence_id"]]
+
+
+@pytest.mark.anyio
+async def test_incomplete_prometheus_success_response_cannot_resolve_incident():
+    service = f"srv-malformed-{uuid.uuid4().hex[:6]}"
+    alert_name = "MalformedLifecycle"
+    alert = {"labels": {"service": service, "alertname": alert_name}, "state": "firing", "activeAt": "2026-09-25T01:20:00Z"}
+    test_poller = PrometheusAlertPoller()
+    with patch.object(test_poller, "_fetch_alerts", new_callable=AsyncMock, return_value=[alert]):
+        assert (await test_poller.poll_cycle())["ingested"] == 1
+    incident_id = get_active_incident_by_service_alert(service, alert_name)["incident_id"]
+    response = httpx.Response(200, json={"status": "success", "data": {}}, request=httpx.Request("GET", "http://localhost/api/v1/alerts"))
+    with patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=response):
+        result = await test_poller.poll_cycle()
+    assert "invalid alert snapshot" in result["error"]
+    assert result["resolved"] == 0
+    assert get_incident_by_id(incident_id)["status"] == "OPEN"
 
 
 @pytest.mark.anyio

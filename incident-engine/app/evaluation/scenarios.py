@@ -57,6 +57,11 @@ PAYMENT_PROVIDER_FAILURE_SCENARIO = ScenarioGroundTruth(
             "value_above": 0,
         }],
         "causal_claim_keywords": ["503"],
+        "contradicted_cause_patterns": [
+            r"\b(?:payment )?gateway (?:is |was |remained |stayed )?(?:healthy|operational)\b",
+            r"\b(?:payment )?gateway (?:did not|never) (?:return(?:ed)?|sen[dt]|respond(?:ed)? with) (?:an? |http )?503\b",
+            r"\b503(?: response(?:s)?| errors?)? (?:did|do) not (?:cause|explain)\b",
+        ],
     },
 )
 
@@ -96,6 +101,10 @@ DATABASE_POOL_EXHAUSTION_SCENARIO = ScenarioGroundTruth(
         "required_keywords": ["database", "connection"],
         "partial_keywords": ["database", "connection", "postgres", "pool"],
         "causal_evidence": {"source": "prometheus", "name": "orders_db_connection_rejections_1m", "value_above": 0},
+        "contradicted_cause_patterns": [
+            r"\b(?:database )?connection (?:slots|pool|capacity) (?:was|were|is|are) not (?:exhausted|full|saturated)\b",
+            r"\bpostgres(?:ql)? (?:did not|never) reject(?:ed)? (?:any )?(?:new )?connections\b",
+        ],
     },
 )
 
@@ -141,6 +150,10 @@ NOTIFICATION_RATE_LIMIT_SCENARIO = ScenarioGroundTruth(
             "metadata": {"job": "notification-service", "status_code": "429"},
             "value_above": 0,
         },
+        "contradicted_cause_patterns": [
+            r"\bprovider (?:did not|never) (?:return(?:ed)?|sen[dt]|respond(?:ed)? with) (?:an? |http )?429\b",
+            r"\b429(?: response(?:s)?| errors?)? (?:did|do) not (?:cause|explain)\b",
+        ],
     },
 )
 
@@ -182,6 +195,10 @@ PAYMENTS_DB_UNREACHABLE_SCENARIO = ScenarioGroundTruth(
             "name": "payments-service_health",
             "value": {"status_code": 503, "database_status": "unreachable"},
         },
+        "contradicted_cause_patterns": [
+            r"\bdatabase (?:was|is|remained|stayed) (?:reachable|healthy|connected)\b",
+            r"\bdatabase connectivity (?:was|is|remained|stayed) (?:healthy|normal|unaffected)\b",
+        ],
     },
 )
 
@@ -218,6 +235,7 @@ ORDERS_SERVICE_LATENCY_SCENARIO = ScenarioGroundTruth(
         "required_keywords": ["processing", "order"],
         "partial_keywords": ["slow", "delay", "latency", "timeout"],
         "causal_evidence": {"source": "prometheus", "name": "orders_processing_timeouts_1m", "value_above": 0},
+        "contradicted_cause_patterns": [r"\border processing (?:never|did not) (?:time out|exceed (?:its|the) deadline)\b"],
     },
 )
 
@@ -250,6 +268,7 @@ NOTIFICATION_WORKER_CRASH_SCENARIO = ScenarioGroundTruth(
         "required_keywords": ["worker"],
         "partial_keywords": ["worker", "process", "exception", "failure"],
         "causal_evidence": {"source": "prometheus", "name": "notification_worker_heartbeat_up", "value": 0},
+        "contradicted_cause_patterns": [r"\bworker heartbeat (?:was|is|remained|stayed) (?:present|current|healthy)\b"],
     },
 )
 
@@ -284,6 +303,7 @@ REDIS_QUEUE_BACKLOG_SCENARIO = ScenarioGroundTruth(
         "required_keywords": ["notification", "processing"],
         "partial_keywords": ["redis", "queue", "backlog", "congestion"],
         "causal_evidence": {"source": "prometheus", "name": "notification_processing_delay_seconds_1m", "value_above": 0},
+        "contradicted_cause_patterns": [r"\bprocessing (?:delay|latency) (?:was|is|remained|stayed) (?:normal|unaffected)\b"],
     },
 )
 

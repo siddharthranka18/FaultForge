@@ -14,6 +14,7 @@ from app.db.repository import (
     is_alert_episode_ingested,
     get_all_ingested_episode_ids,
     get_active_incident_by_service_alert,
+    get_open_prometheus_incidents,
 )
 from app.detection.detector import normalize_prometheus_alert
 from app.incident.manager import handle_firing_alert, resolve_incident_by_id
@@ -56,6 +57,7 @@ class PrometheusAlertPoller:
 
         self._seen_episodes: Set[str] = set()
         self._tracked_firing_alerts: Dict[str, Dict[str, Any]] = {}
+        self._restore_open_incidents = False
 
     @staticmethod
     def compute_alert_identity(labels: Dict[str, Any]) -> str:
@@ -103,6 +105,7 @@ class PrometheusAlertPoller:
             return
 
         self.load_persisted_episodes()
+        self._restore_open_incidents = True
         self._running = True
         self._task = asyncio.create_task(self._run_loop())
         logger.info(
@@ -136,7 +139,17 @@ class PrometheusAlertPoller:
             body = resp.json()
             if body.get("status") != "success":
                 raise ValueError(f"Prometheus API response status: {body.get('status')}")
-            return body.get("data", {}).get("alerts", [])
+            data = body.get("data")
+            alerts = data.get("alerts") if isinstance(data, dict) else None
+            if not isinstance(alerts, list) or any(
+                not isinstance(alert, dict)
+                or alert.get("state") not in ("firing", "pending", "inactive")
+                or not isinstance(alert.get("labels"), dict)
+                or not (alert["labels"].get("alertname") or alert["labels"].get("alert_name"))
+                for alert in alerts
+            ):
+                raise ValueError("Prometheus returned an invalid alert snapshot")
+            return alerts
 
     async def poll_cycle(self) -> Dict[str, Any]:
         """
@@ -159,8 +172,6 @@ class PrometheusAlertPoller:
             try:
                 alerts = await self._fetch_alerts()
                 self.alerts_fetched_last_cycle = len(alerts)
-                self.last_success_time = datetime.now(timezone.utc)
-                self.last_error = None
 
                 current_firing_identities: Set[str] = set()
                 current_firing_service_alert: Set[tuple] = set()
@@ -226,16 +237,25 @@ class PrometheusAlertPoller:
                         "labels": dict(labels),
                     }
 
+                # A restart can miss the entire transition from firing to clear.
+                # Restore links only after a complete, successful Prometheus read.
+                if self._restore_open_incidents:
+                    for incident in get_open_prometheus_incidents():
+                        identity = f"persisted:{incident['incident_id']}"
+                        self._tracked_firing_alerts[identity] = incident
+                    self._restore_open_incidents = False
+
                 # Resolution synchronization:
                 # Find previously tracked firing alerts that are no longer active/firing in Prometheus
                 disappeared_identities = set(self._tracked_firing_alerts.keys()) - current_firing_identities
                 for disappeared_id in disappeared_identities:
-                    tracked = self._tracked_firing_alerts.pop(disappeared_id)
+                    tracked = self._tracked_firing_alerts[disappeared_id]
                     service = tracked["service"]
                     alert_name = tracked["alert_name"]
 
                     # If this (service, alert_name) is still firing on another instance/identity, do not resolve yet
                     if (service, alert_name) in current_firing_service_alert:
+                        self._tracked_firing_alerts.pop(disappeared_id)
                         continue
 
                     target_incident_id = tracked.get("incident_id")
@@ -262,6 +282,10 @@ class PrometheusAlertPoller:
                                 service,
                                 target_incident_id,
                             )
+                    self._tracked_firing_alerts.pop(disappeared_id)
+
+                self.last_success_time = datetime.now(timezone.utc)
+                self.last_error = None
 
                 logger.debug(
                     "Poll cycle complete. Fetched: %d, Ingested: %d, Resolved: %d",

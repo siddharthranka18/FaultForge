@@ -833,7 +833,30 @@ def test_inverted_gateway_claim_without_causal_evidence_does_not_pass():
         "confidence": "HIGH",
     }
     scorecard = evaluate_rca_prediction(inverted_claim_prediction, scenario)
-    assert scorecard.correctness == DiagnosisCorrectness.INCONCLUSIVE
+    assert scorecard.correctness == DiagnosisCorrectness.INCORRECT
     assert scorecard.passed is False
+
+
+@pytest.mark.parametrize(("claim", "expected"), [
+    ("The payment gateway never returned HTTP 503. The payment service code caused the failures.", DiagnosisCorrectness.INCORRECT),
+    ("Payment gateway HTTP 503 errors caused the failures. The gateway is now healthy.", DiagnosisCorrectness.CORRECT),
+])
+def test_real_gateway_evidence_does_not_excuse_a_contradictory_claim(claim, expected):
+    evidence = {
+        "evidence_id": "evi-gateway-503",
+        "evidence_type": "log",
+        "source": "payments-service",
+        "name": "payment_gateway_response",
+        "value": {"status_code": 503},
+    }
+    prediction = {
+        "predicted_service": "payments-service",
+        "predicted_root_cause": claim,
+        "supporting_evidence_ids": [evidence["evidence_id"]],
+        "validation": {"is_valid": True},
+    }
+    score = evaluate_rca_prediction(prediction, PAYMENT_PROVIDER_FAILURE_SCENARIO, observed_evidence=[evidence])
+    assert score.correctness == expected
+    assert score.passed == (expected == DiagnosisCorrectness.CORRECT)
 
 
