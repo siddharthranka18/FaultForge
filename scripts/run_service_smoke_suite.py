@@ -91,7 +91,16 @@ class SmokeStack:
         return f"http://127.0.0.1:{PORTS[service]}{path}"
 
     def connect(self, service, **kwargs):
-        return psycopg.connect(self.dsn[service], options=f"-c search_path={self.tag}", **kwargs)
+        return psycopg.connect(
+            self.dsn[service], options=f"-c search_path={self.tag}", connect_timeout=5, **kwargs,
+        )
+
+    def database_ready(self, service):
+        try:
+            with self.connect(service) as conn:
+                return conn.execute("SELECT 1").fetchone() == (1,)
+        except psycopg.OperationalError:
+            return False
 
     def child_env(self, service):
         env = os.environ.copy()
@@ -146,11 +155,19 @@ class SmokeStack:
         env = self.runtime_env(service)
         env.update(overrides)
         self.launch(service, service, ["-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", str(PORTS[service])], env)
-        wait_for(lambda: self.http.get(self.url(service, "/health")).is_success, f"{service} API ({self.logs})", timeout=25)
 
-    def worker(self, delay=0):
+        def healthy():
+            exit_code = self.processes[service].poll()
+            if exit_code is not None:
+                raise RuntimeError(f"{service} API exited with code {exit_code}; see {self.logs / f'{service}.log'}")
+            return self.http.get(self.url(service, "/health"), timeout=3).is_success
+
+        wait_for(healthy, f"{service} API ({self.logs})", timeout=90)
+
+    def worker(self, delay=0, provider_timeout=5):
         env = self.runtime_env("notifications")
         env["PROCESSING_DELAY_SECONDS"] = str(delay)
+        env["NOTIFICATION_PROVIDER_TIMEOUT_SECONDS"] = str(provider_timeout)
         self.launch("notification-worker", "notifications", ["-m", "app.worker"], env)
 
     def prepare(self):
@@ -161,12 +178,14 @@ class SmokeStack:
                 if probe.connect_ex(("127.0.0.1", port)) == 0:
                     raise RuntimeError(f"The suite needs local port {port} to be unused")
         for service in FOLDERS:
+            wait_for(lambda: self.database_ready(service), f"{service} PostgreSQL database to accept connections", timeout=45)
+        for service in FOLDERS:
             with self.connect(service) as conn:
                 conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(self.tag)))
             folder = ROOT / FOLDERS[service]
             with (self.logs / f"init-{service}.log").open("wb") as output:
                 subprocess.run([str(self.python[service]), "-m", "app.db.init_db"], cwd=folder,
-                               env=self.child_env(service), stdout=output, stderr=subprocess.STDOUT, check=True, timeout=35)
+                               env=self.child_env(service), stdout=output, stderr=subprocess.STDOUT, check=True, timeout=90)
         password = secrets.token_urlsafe(24)
         ident = sql.Identifier(self.tag)
         with self.connect("orders") as conn:
@@ -244,6 +263,44 @@ class SmokeStack:
             return rows if len(rows) == len(ids) and all(row[0] == expected for row in rows) else None
         return wait_for(complete, f"{len(ids)} notifications to reach {expected}", timeout)
 
+    def provider_delivery(self, event_id):
+        return self.http.get(
+            f"http://127.0.0.1:{FIXTURES['notifications']}/control/delivery", params={"event_id": event_id},
+        ).raise_for_status().json()
+
+    def worker_crash_regression(self):
+        """Kill the real consumer before delivery and after provider acceptance."""
+        print("notifications/inflight-crash: checking both crash boundaries", flush=True)
+        results = []
+        for after_acceptance in (False, True):
+            self.worker(delay=0 if after_acceptance else 60, provider_timeout=45)
+            if after_acceptance:
+                self.control("notifications", "hold-next-delivery").raise_for_status()
+            try:
+                event_id = self.queue(1)[0]
+                self.jobs([event_id], "PROCESSING", timeout=90)
+                wait_for(lambda: self.metric("notification_inflight_depth") == 1, "the notification to be retained in flight")
+                if after_acceptance:
+                    wait_for(lambda: self.provider_delivery(event_id)["deliveries"] == 1, "provider acceptance before the crash")
+                self.stop("notification-worker")
+                before = self.provider_delivery(event_id)
+                expected_before = int(after_acceptance)
+                if before != {"requests": expected_before, "deliveries": expected_before}:
+                    raise RuntimeError(f"Worker did not stop at the intended delivery boundary: {before}")
+                self.jobs([event_id], "PROCESSING", timeout=5)
+            finally:
+                self.control("notifications", "release-delivery").raise_for_status()
+                self.worker()
+            sent = self.jobs([event_id], "SENT")
+            wait_for(lambda: self.metric("notification_inflight_depth") == 0, "the recovered claim to be acknowledged")
+            after = self.provider_delivery(event_id)
+            if after != {"requests": expected_before + 1, "deliveries": 1} or sent[0][1] != 0:
+                raise RuntimeError(f"Recovery did not preserve one delivery without a failure retry: {after}")
+            boundary = "after-provider-acceptance" if after_acceptance else "after-dequeue"
+            print(f"notifications/inflight-crash/{boundary}: PASS ({after['requests']} requests, 1 delivery)", flush=True)
+            results.append({"boundary": boundary, "event_id": event_id, **after, "retry_count": sent[0][1], "passed": True})
+        return results
+
     def alerts(self, service):
         body = self.http.get(f"{PROM}/api/v1/alerts").raise_for_status().json()
         return [alert for alert in body["data"]["alerts"] if alert["labels"].get("service") == service]
@@ -284,9 +341,12 @@ class SmokeStack:
                 resources.callback(lambda: self.control("notifications", "recover").raise_for_status())
                 jobs = self.queue(8)
             elif case == "worker-unavailable":
+                wait_for(lambda: self.metric("notification_queue_depth") == 0, "the worker to be idle before stopping it")
                 self.stop("notification-worker")
                 resources.callback(self.worker)
+                wait_for(lambda: self.metric("notification_worker_heartbeat_up") == 0, "the stopped worker heartbeat to expire")
                 jobs = self.queue(3)
+                wait_for(lambda: self.metric("notification_queue_depth") == len(jobs), "all outage jobs to be waiting in Redis")
             elif case == "redis-backlog":
                 self.worker(delay=3)
                 jobs = self.queue(20)
@@ -397,6 +457,7 @@ def main():
     parser.add_argument("--list", action="store_true", help="List the cases without starting the stack")
     parser.add_argument("--case", action="append", choices=[case[1] for case in CASES], help="Run only the selected case(s)")
     parser.add_argument("--telemetry-only", action="store_true", help="Verify the lifecycle without calling Gemini")
+    parser.add_argument("--worker-crash-regression", action="store_true", help="Also run both notification in-flight crash checks")
     parser.add_argument("--report", type=Path, help="Write a JSON results file")
     args = parser.parse_args()
     if args.list:
@@ -407,8 +468,15 @@ def main():
     stack = SmokeStack()
     print(f"Isolated schema and Redis queue: {stack.tag}. Logs: {stack.logs}", flush=True)
     results = []
+    crash_results = None
     try:
         stack.prepare()
+        if args.worker_crash_regression:
+            try:
+                crash_results = stack.worker_crash_regression()
+            except (RuntimeError, httpx.HTTPError) as exc:
+                crash_results = [{"passed": False, "error": str(exc)}]
+                print(f"notifications/inflight-crash: FAIL {exc}", flush=True)
         for case in CASES:
             if args.case and case[1] not in args.case:
                 continue
@@ -419,10 +487,12 @@ def main():
     finally:
         stack.cleanup()
     report = {"schema": stack.tag, "mode": "telemetry-only" if args.telemetry_only else "live", "results": results}
+    if crash_results is not None:
+        report["worker_crash_regression"] = crash_results
     if args.report:
         args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2), flush=True)
-    return 0 if results and all(case["passed"] for case in results) else 1
+    return 0 if results and all(case["passed"] for case in results + (crash_results or [])) else 1
 
 
 if __name__ == "__main__":

@@ -19,17 +19,19 @@ os.environ.setdefault("PROMETHEUS_MULTIPROC_DIR", _mp_dir)
 os.makedirs(os.environ["PROMETHEUS_MULTIPROC_DIR"], exist_ok=True)
 # ─────────────────────────────────────────────────────────────────────────────
 
+import hashlib
+import json
 import logging
 import signal
 import time
 from threading import Event, Thread
-from typing import Optional
 
 import httpx
 from pydantic import ValidationError
 from redis import RedisError
 
 from app import config
+from app.db.database import worker_queue_guard
 from app.metrics import (
     notifications_processed_total,
     notifications_failed_total,
@@ -41,9 +43,9 @@ from app.db.repository import (
     create_notification,
     get_notification_by_event_id,
     update_notification_status,
-    increment_retry_count,
+    record_delivery_failure,
 )
-from app.queue.redis_client import connect_redis, dequeue_notification, enqueue_notification
+from app.queue.redis_client import claim_notification, connect_redis, finish_notification
 from app.schemas import NotificationJob, NotificationStatus
 
 logging.basicConfig(
@@ -88,7 +90,8 @@ def send_notification(job: NotificationJob) -> None:
             response = httpx.post(
                 config.NOTIFICATION_PROVIDER_URL,
                 json=job.model_dump(mode="json", exclude={"retry_count"}),
-                timeout=5.0,
+                headers={"Idempotency-Key": hashlib.sha256(job.event_id.encode()).hexdigest()},
+                timeout=config.NOTIFICATION_PROVIDER_TIMEOUT_SECONDS,
             )
         except httpx.RequestError as exc:
             raise RuntimeError("Notification provider request failed without an HTTP response") from exc
@@ -107,12 +110,12 @@ def send_notification(job: NotificationJob) -> None:
 # Per-job processing logic
 # ---------------------------------------------------------------------------
 
-def process_job(raw_job: dict) -> None:
-    """Validate, check idempotency, and process a single notification job."""
+def process_job(raw_job: dict) -> dict | None:
+    """Persist the outcome. Return a retry payload when the claim must be requeued."""
 
     # 1. Validate schema
     try:
-        job = NotificationJob(**raw_job)
+        job = NotificationJob.model_validate(raw_job)
     except ValidationError as exc:
         log.error(f"[worker] Invalid job payload — discarding: {exc}")
         return
@@ -138,9 +141,10 @@ def process_job(raw_job: dict) -> None:
                 f"[worker] event_id={job.event_id} already FAILED (max retries). Ignoring."
             )
             return
-        # If PENDING or PROCESSING (e.g. worker crashed mid-flight), continue processing
-        log.info(
-            f"[worker] Resuming processing for event_id={job.event_id} status={existing_status}"
+        # Keep the original delivery payload stable even if an event ID was submitted twice.
+        job = NotificationJob(
+            event_id=existing[1], order_id=existing[2], recipient=existing[3],
+            notification_type=existing[4], message=existing[5], retry_count=existing[7],
         )
     else:
         # 3. Create initial record in DB
@@ -154,7 +158,8 @@ def process_job(raw_job: dict) -> None:
         )
 
     # 4. Mark as PROCESSING
-    update_notification_status(job.event_id, NotificationStatus.PROCESSING)
+    if update_notification_status(job.event_id, NotificationStatus.PROCESSING) is None:
+        raise RuntimeError("Notification disappeared before processing")
 
     # 5. Optional configurable delay (for backlog scenario testing)
     if config.PROCESSING_DELAY_SECONDS > 0:
@@ -168,52 +173,25 @@ def process_job(raw_job: dict) -> None:
     # 6. Attempt provider call
     try:
         send_notification(job)
-        update_notification_status(job.event_id, NotificationStatus.SENT)
-        notifications_processed_total.inc()
-        log.info(f"[worker] SUCCESS — event_id={job.event_id} marked SENT")
-
-    except Exception as exc:
+    except RuntimeError as exc:
         failure_reason = str(exc)
         log.warning(
             f"[worker] Provider failure — event_id={job.event_id} "
             f"attempt={job.retry_count + 1}/{config.MAX_RETRIES}: {failure_reason}"
         )
 
-        # Increment retry count in DB
-        updated = increment_retry_count(job.event_id)
-        new_retry_count = updated[7] if updated else job.retry_count + 1  # column 7 = retry_count
-
-        if new_retry_count >= config.MAX_RETRIES:
-            # Exhausted retries — mark FAILED permanently
-            update_notification_status(
-                job.event_id,
-                NotificationStatus.FAILED,
-                failure_reason=failure_reason,
-            )
+        updated = record_delivery_failure(job.event_id, failure_reason, config.MAX_RETRIES)
+        if updated[6] == NotificationStatus.FAILED:
             notifications_failed_total.inc()
-            log.error(
-                f"[worker] FAILED (max retries reached) — "
-                f"event_id={job.event_id} retry_count={new_retry_count}"
-            )
-        else:
-            # Re-queue with incremented retry_count embedded in payload
-            notification_retries_total.inc()
-            log.info(
-                f"[worker] Re-queuing event_id={job.event_id} "
-                f"retry_count={new_retry_count}"
-            )
-            try:
-                redis_client = connect_redis()
-                retry_payload = job.model_dump()
-                retry_payload["retry_count"] = new_retry_count
-                enqueue_notification(redis_client, retry_payload)
-                redis_client.close()
-            except Exception as redis_exc:
-                log.error(
-                    f"[worker] Could not re-queue event_id={job.event_id}: {redis_exc}"
-                )
-            # Reset status back to PENDING so next pick-up can take over
-            update_notification_status(job.event_id, NotificationStatus.PENDING)
+            return None
+        return {**job.model_dump(mode="json"), "retry_count": updated[7]}
+
+    # A DB failure after the provider accepted the request must leave the claim intact.
+    if update_notification_status(job.event_id, NotificationStatus.SENT) is None:
+        raise RuntimeError("Notification disappeared before delivery could be recorded")
+    notifications_processed_total.inc()
+    log.info(f"[worker] SUCCESS — event_id={job.event_id} marked SENT")
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -240,64 +218,44 @@ def _refresh_heartbeat(done: Event) -> None:
 
 
 def run_worker() -> None:
+    log.info("[worker] Starting %s for queue %s", config.WORKER_ID, config.REDIS_QUEUE)
+    while not _shutdown:
+        try:
+            with worker_queue_guard() as verify_guard:
+                if verify_guard is not None:
+                    with connect_redis() as redis:
+                        _consume_queue(redis, verify_guard)
+        except Exception:
+            log.exception("[worker] Queue session failed; any unfinished claim will be resumed")
+        if not _shutdown:
+            time.sleep(2)
+
+
+def _consume_queue(redis, verify_guard) -> None:
     done = Event()
     heartbeat = Thread(target=_refresh_heartbeat, args=(done,), daemon=True)
     heartbeat.start()
     try:
-        _consume_queue()
+        while not _shutdown:
+            verify_guard()
+            claim = claim_notification(redis)
+            if claim is None:
+                continue
+            verify_guard()
+            try:
+                raw_job = json.loads(claim)
+            except json.JSONDecodeError:
+                log.warning("[worker] Discarding invalid JSON in notification claim")
+                finish_notification(redis, claim)
+                continue
+            retry = process_job(raw_job)
+            verify_guard()
+            finish_notification(redis, claim, retry)
+            if retry is not None:
+                notification_retries_total.inc()
     finally:
         done.set()
         heartbeat.join(timeout=4)
-
-
-def _consume_queue() -> None:
-    """Connect to Redis and block-poll for notification jobs until shutdown."""
-    log.info(
-        f"[worker] Starting — worker_id={config.WORKER_ID} "
-        f"queue={config.REDIS_QUEUE} poll_timeout={config.POLL_TIMEOUT}s "
-        f"max_retries={config.MAX_RETRIES} "
-        f"simulate_failure={_notification_failure_enabled()} "
-        f"processing_delay={config.PROCESSING_DELAY_SECONDS}s"
-    )
-
-    redis_client: Optional[object] = None
-    while not _shutdown:
-        # Reconnect if needed
-        if redis_client is None:
-            try:
-                redis_client = connect_redis()
-                log.info("[worker] Redis connected.")
-            except Exception as exc:
-                log.error(f"[worker] Redis unavailable — retrying in 5s: {exc}")
-                time.sleep(5)
-                continue
-
-        try:
-            raw_job = dequeue_notification(redis_client, timeout=config.POLL_TIMEOUT)
-        except Exception as exc:
-            log.error(f"[worker] Redis error during dequeue — reconnecting: {exc}")
-            try:
-                redis_client.close()
-            except Exception:
-                pass
-            redis_client = None
-            continue
-
-        if raw_job is None:
-            # Timeout elapsed with no job — loop again
-            continue
-
-        try:
-            process_job(raw_job)
-        except Exception as exc:
-            log.exception(f"[worker] Unhandled error processing job: {exc}")
-
-    if redis_client:
-        try:
-            redis_client.close()
-        except Exception:
-            pass
-    log.info("[worker] Worker loop stopped.")
 
 
 # ---------------------------------------------------------------------------

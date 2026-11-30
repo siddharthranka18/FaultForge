@@ -12,7 +12,7 @@ Orders / Payments
  ┌───────────┐
  │   Redis   │  notification_jobs queue
  └─────┬─────┘
-       │ BRPOP
+       │ BLMOVE → Redis in-flight list
        ▼
 ┌──────────────────────┐
 │ Notification Worker  │  :8003
@@ -47,7 +47,7 @@ Orders / Payments
 | `REDIS_PORT` | `6379` | Redis port |
 | `REDIS_QUEUE` | `notification_jobs` | Redis list name |
 | `WORKER_ID` | `notification-worker-1` | Identifier logged with each job |
-| `POLL_TIMEOUT` | `5` | BRPOP timeout in seconds |
+| `POLL_TIMEOUT` | `5` | Blocking Redis claim timeout in seconds |
 | `MAX_RETRIES` | `3` | Max provider attempts before FAILED |
 | `SIMULATE_PROVIDER_FAILURE` | `false` | Set `true` to exercise retry logic |
 | `PROCESSING_DELAY_SECONDS` | `0` | Add artificial delay per job (backlog testing) |
@@ -87,7 +87,7 @@ uvicorn app.main:app --reload --port 8003
 ```
 
 The worker will:
-- Connect to Redis and block on BRPOP for incoming jobs
+- Connect to Redis and atomically move incoming jobs into an in-flight list
 - Process each job and update PostgreSQL
 - Reconnect automatically if Redis is temporarily unavailable
 
@@ -215,7 +215,7 @@ Tests use mocks and do not require live Redis or PostgreSQL.
 | `GET /health/redis` → 503 | Redis not running | Start Redis container |
 | `GET /health/db` → 503 | DB not created / Postgres down | Run `CREATE DATABASE` + check container |
 | Worker logs `Redis unavailable` | Redis unreachable | Check `REDIS_HOST`/`REDIS_PORT` |
-| Job stuck in `PROCESSING` | Worker crashed mid-job | Worker will resume on restart |
+| Job stuck in `PROCESSING` | Worker stopped before acknowledging the Redis claim | Restart the worker for that queue |
 | `FAILED retry_count=3` | Provider failure exhausted retries | Check `SIMULATE_PROVIDER_FAILURE` |
 
 ### Local provider rate-limit test
@@ -223,3 +223,17 @@ Tests use mocks and do not require live Redis or PostgreSQL.
 From the repository root, start the loopback fixture with `python scripts/run_payment_gateway_fixture.py --port 18006 --endpoint /notifications --failure-status 429`. Set `NOTIFICATION_PROVIDER_URL=http://127.0.0.1:18006/notifications` for the worker. Use a dedicated `REDIS_QUEUE` and share a fresh `PROMETHEUS_MULTIPROC_DIR` between the worker and API. Leave notification failure simulation disabled so the worker actually calls the fixture.
 
 POST to the fixture's `/control/fail` endpoint to start returning HTTP `429`. The worker sends retryable jobs back to Redis and marks exhausted jobs `FAILED` in PostgreSQL. Prometheus records the real responses in `notification_provider_responses_total{status_code="429"}`. POST to `/control/recover` and submit a fresh job to verify delivery. Previously exhausted jobs retain their `FAILED` status.
+
+### Crash recovery and provider idempotency
+
+The worker moves each job from `REDIS_QUEUE` to `REDIS_QUEUE:inflight` before delivery. A PostgreSQL advisory lock allows one active worker per queue. The next worker resumes the unfinished claim before taking a new one. It removes the claim after committing a terminal outcome, or atomically replaces it with a ready retry. Prometheus exposes `notification_inflight_depth` alongside the ready queue depth.
+
+Stop workers from the old `BRPOP` version before starting the new worker. Existing ready jobs stay in the same Redis list.
+
+Configured HTTP providers receive an `Idempotency-Key` derived from `event_id`. Use a unique event ID per delivery. A replay after provider acceptance can make another HTTP request, and duplicate prevention depends on the provider honoring the key. The local smoke fixture honors it.
+
+Run the crash regression from the repository root with the Incident Engine environment:
+
+```powershell
+.\incident-engine\.venv\Scripts\python.exe scripts/run_service_smoke_suite.py --worker-crash-regression --report tmp/notification-inflight-smoke.json
+```

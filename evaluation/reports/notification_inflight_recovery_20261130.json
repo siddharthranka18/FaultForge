@@ -1,0 +1,197 @@
+{
+  "date": "2026-11-30",
+  "summary": "Seven live lifecycle cases and two in-flight worker crash regressions passed in one isolated invocation.",
+  "schema": "ff_suite_2c0041c0e8",
+  "mode": "live",
+  "results": [
+    {
+      "service": "payments",
+      "case": "gateway-503",
+      "scenario_id": "scenario-payment-provider-failure-001",
+      "incident_id": "inc-payments-service-20261130151642-641311",
+      "alert": "HighPaymentFailureRate",
+      "observed_metric": {
+        "name": "payment_gateway_503_responses_1m",
+        "value": 8.582609011892206,
+        "evidence_id": "evi-metric-20261130151646-8d74bf"
+      },
+      "recovery_verified": true,
+      "diagnosis": "Upstream payment gateway returning HTTP 503 service unavailable responses, causing all payment attempts to fail while the local database and service remain healthy.",
+      "confidence": "HIGH",
+      "evidence_ids": [
+        "evi-metric-20261130151643-19da28",
+        "evi-metric-20261130151645-e8238a",
+        "evi-metric-20261130151646-1dd2b7",
+        "evi-metric-20261130151646-8d74bf",
+        "evi-metric-20261130151647-e7056e"
+      ],
+      "evaluation": "CORRECT",
+      "passed": true
+    },
+    {
+      "service": "payments",
+      "case": "database-unreachable",
+      "scenario_id": "scenario-payments-db-unreachable-004",
+      "incident_id": "inc-payments-service-20261130151756-4479f1",
+      "alert": "PaymentDatabaseUnreachable",
+      "observed_metric": {
+        "name": "payment_database_up",
+        "value": 0,
+        "evidence_id": "evi-metric-20261130151800-b4db83"
+      },
+      "diagnosis": "Payments service is unable to connect to or query its configured database, resulting in database unreachability and service health degradation.",
+      "confidence": "HIGH",
+      "evidence_ids": [
+        "evi-metric-20261130151800-b4db83",
+        "evi-metric-20261130151801-8dcf5c",
+        "evi-diag-hlth-bcafde3a"
+      ],
+      "evaluation": "CORRECT",
+      "recovery_verified": true,
+      "passed": true
+    },
+    {
+      "service": "orders",
+      "case": "database-connection-exhaustion",
+      "scenario_id": "scenario-orders-db-pool-exhaustion-002",
+      "incident_id": "inc-orders-service-20261130151844-8d80f0",
+      "alert": "OrdersDatabaseConnectionsExhausted",
+      "observed_metric": {
+        "name": "orders_db_connection_rejections_1m",
+        "value": 8.682680243658513,
+        "evidence_id": "evi-metric-20261130151847-79b5d4"
+      },
+      "recovery_verified": true,
+      "diagnosis": "PostgreSQL connection pool exhaustion preventing orders-service from allocating database connections for new order requests.",
+      "confidence": "HIGH",
+      "evidence_ids": [
+        "evi-metric-20261130151845-0fb277",
+        "evi-metric-20261130151846-6fecab",
+        "evi-metric-20261130151847-79b5d4",
+        "evi-metric-20261130151847-8a1632"
+      ],
+      "evaluation": "CORRECT",
+      "passed": true
+    },
+    {
+      "service": "orders",
+      "case": "processing-timeout",
+      "scenario_id": "scenario-orders-service-latency-005",
+      "incident_id": "inc-orders-service-20261130151958-45ae60",
+      "alert": "OrderProcessingTimeouts",
+      "observed_metric": {
+        "name": "orders_processing_timeouts_1m",
+        "value": 8.587959343236903,
+        "evidence_id": "evi-metric-20261130152001-055a28"
+      },
+      "recovery_verified": true,
+      "diagnosis": "Orders API requests are exceeding processing deadlines due to internal bottlenecks or slow operations, resulting in failed order creations.",
+      "confidence": "MEDIUM",
+      "evidence_ids": [
+        "evi-metric-20261130151959-f2ebe6",
+        "evi-metric-20261130151959-ec1415",
+        "evi-metric-20261130152001-645c75",
+        "evi-metric-20261130152001-055a28",
+        "evi-diag-hlth-b1cf033f"
+      ],
+      "evaluation": "CORRECT",
+      "passed": true
+    },
+    {
+      "service": "notifications",
+      "case": "provider-429",
+      "scenario_id": "scenario-notification-rate-limit-003",
+      "incident_id": "inc-notification-service-20261130152120-c808ff",
+      "alert": "ExcessiveNotificationRetries",
+      "observed_metric": {
+        "name": "notification_provider_429_responses_1m",
+        "value": 26.166424207157405,
+        "evidence_id": "evi-metric-20261130152123-e7656a"
+      },
+      "recovery_verified": true,
+      "diagnosis": "Downstream notification provider rate limiting (HTTP 429 responses)",
+      "confidence": "HIGH",
+      "evidence_ids": [
+        "evi-metric-20261130152123-e7656a",
+        "evi-metric-20261130152123-4b11fe",
+        "evi-metric-20261130152120-1167b5"
+      ],
+      "evaluation": "CORRECT",
+      "passed": true
+    },
+    {
+      "service": "notifications",
+      "case": "worker-unavailable",
+      "scenario_id": "scenario-notification-worker-crash-006",
+      "incident_id": "inc-notification-service-20261130152246-de531f",
+      "alert": "NotificationWorkerUnavailable",
+      "observed_metric": {
+        "name": "notification_worker_heartbeat_up",
+        "value": 0,
+        "evidence_id": "evi-metric-20261130152250-3636e9"
+      },
+      "recovery_verified": true,
+      "diagnosis": "The notification worker background process has stopped updating its heartbeat (notification_worker_heartbeat_up=0.0) while the notification-service HTTP API and database connections remain healthy.",
+      "confidence": "MEDIUM",
+      "evidence_ids": [
+        "evi-metric-20261130152250-3636e9",
+        "evi-metric-20261130152249-1b50ba",
+        "evi-diag-hlth-4281ffda",
+        "evi-diag-hlth-0dabb8d0"
+      ],
+      "evaluation": "CORRECT",
+      "passed": true
+    },
+    {
+      "service": "notifications",
+      "case": "redis-backlog",
+      "scenario_id": "scenario-redis-queue-backlog-007",
+      "incident_id": "inc-notification-service-20261130152332-d069e4",
+      "alert": "NotificationQueueBacklog",
+      "observed_metric": {
+        "name": "notification_processing_delay_seconds_1m",
+        "value": 13.087100410953921,
+        "evidence_id": "evi-metric-20261130152338-d1c946"
+      },
+      "recovery_verified": true,
+      "diagnosis": "Slow notification job processing leading to a growing queue backlog",
+      "confidence": "HIGH",
+      "evidence_ids": [
+        "evi-metric-20261130152337-786440",
+        "evi-metric-20261130152338-22064b",
+        "evi-metric-20261130152338-d1c946"
+      ],
+      "evaluation": "CORRECT",
+      "passed": true
+    }
+  ],
+  "worker_crash_regression": [
+    {
+      "boundary": "after-dequeue",
+      "event_id": "ff_suite_2c0041c0e8-6250d96273",
+      "requests": 1,
+      "deliveries": 1,
+      "retry_count": 0,
+      "passed": true
+    },
+    {
+      "boundary": "after-provider-acceptance",
+      "event_id": "ff_suite_2c0041c0e8-967e236729",
+      "requests": 2,
+      "deliveries": 1,
+      "retry_count": 0,
+      "passed": true
+    }
+  ],
+  "automated_tests": {
+    "incident_engine_passed": 176,
+    "notification_worker_passed": 26
+  },
+  "queue_verification": {
+    "ready": 0,
+    "inflight": 0,
+    "exclusive_consumer_handoff_passed": true,
+    "claim_retained_when_retry_write_failed": true
+  },
+  "provider_scope": "Deduplication was verified with the local fixture. Other providers must honor the idempotency key."
+}

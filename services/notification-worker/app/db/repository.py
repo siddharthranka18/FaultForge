@@ -93,20 +93,26 @@ def update_notification_status(
             return cur.fetchone()
 
 
-def increment_retry_count(event_id: str) -> Optional[tuple]:
+def record_delivery_failure(event_id: str, reason: str, max_attempts: int) -> tuple:
+    """Commit the failed attempt and its next status together before acknowledging Redis."""
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 f"""
                 UPDATE notifications
                 SET retry_count = retry_count + 1,
-                    updated_at  = CURRENT_TIMESTAMP
+                    status = CASE WHEN retry_count + 1 >= %s THEN 'FAILED' ELSE 'PENDING' END,
+                    failure_reason = CASE WHEN retry_count + 1 >= %s THEN %s ELSE NULL END,
+                    updated_at = CURRENT_TIMESTAMP
                 WHERE event_id = %s
                 RETURNING {_SELECT_COLUMNS};
                 """,
-                (event_id,),
+                (max_attempts, max_attempts, reason, event_id),
             )
-            return cur.fetchone()
+            row = cur.fetchone()
+            if row is None:
+                raise RuntimeError("Notification disappeared before its delivery outcome could be recorded")
+            return row
 
 
 def get_notifications(limit: int = 100) -> List[tuple]:

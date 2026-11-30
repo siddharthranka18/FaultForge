@@ -234,7 +234,6 @@ class TestWorkerProcessing:
         with patch("app.worker.get_notification_by_event_id", return_value=None), \
              patch("app.worker.create_notification") as mock_create, \
              patch("app.worker.update_notification_status") as mock_update, \
-             patch("app.worker.increment_retry_count"), \
              patch("app.worker.send_notification"):  # no exception = success
 
             process_job(self._make_job_dict())
@@ -254,12 +253,14 @@ class TestWorkerProcessing:
 
         with patch("app.worker.get_notification_by_event_id", return_value=mock_row), \
              patch("app.worker.create_notification") as mock_create, \
-             patch("app.worker.update_notification_status") as mock_update:
+             patch("app.worker.update_notification_status") as mock_update, \
+             patch("app.worker.send_notification") as mock_send:
 
             process_job(self._make_job_dict())
 
         mock_create.assert_not_called()
         mock_update.assert_not_called()
+        mock_send.assert_not_called()
 
     def test_provider_failure_increments_retry(self):
         """A provider failure should increment retry_count in DB."""
@@ -269,16 +270,15 @@ class TestWorkerProcessing:
              patch("app.worker.create_notification"), \
              patch("app.worker.update_notification_status"), \
              patch("app.worker.send_notification", side_effect=RuntimeError("fail")), \
-             patch("app.worker.increment_retry_count") as mock_inc, \
-             patch("app.worker.connect_redis", return_value=MagicMock()), \
-             patch("app.worker.enqueue_notification"):
+             patch("app.worker.record_delivery_failure") as mock_failure:
 
             # Mock increment_retry_count to return a tuple with retry_count=1 at index 7
-            mock_inc.return_value = (1, "evt", 1, "r@r.com", "PAYMENT_SUCCESS",
-                                     "msg", "PENDING", 1, None, None, None)
-            process_job(self._make_job_dict(retry_count=0))
+            mock_failure.return_value = (1, "evt", 1, "r@r.com", "PAYMENT_SUCCESS",
+                                         "msg", "PENDING", 1, None, None, None)
+            retry = process_job(self._make_job_dict(retry_count=0))
 
-        mock_inc.assert_called_once()
+        mock_failure.assert_called_once()
+        assert retry["retry_count"] == 1
 
     def test_max_retry_marks_failed(self):
         """When retry_count reaches MAX_RETRIES, mark as FAILED (not requeue)."""
@@ -289,21 +289,31 @@ class TestWorkerProcessing:
 
         with patch("app.worker.get_notification_by_event_id", return_value=None), \
              patch("app.worker.create_notification"), \
-             patch("app.worker.update_notification_status") as mock_update, \
+             patch("app.worker.update_notification_status"), \
              patch("app.worker.send_notification", side_effect=RuntimeError("fail")), \
-             patch("app.worker.increment_retry_count") as mock_inc, \
-             patch("app.worker.enqueue_notification") as mock_enqueue:
+             patch("app.worker.record_delivery_failure") as mock_failure:
 
             # Simulate reaching exactly MAX_RETRIES after increment
-            mock_inc.return_value = (1, "evt", 1, "r@r.com", "PAYMENT_SUCCESS",
-                                     "msg", "PROCESSING", max_r, None, None, None)
-            process_job(self._make_job_dict(retry_count=max_r - 1))
+            mock_failure.return_value = (1, "evt", 1, "r@r.com", "PAYMENT_SUCCESS",
+                                         "msg", "FAILED", max_r, None, None, None)
+            assert process_job(self._make_job_dict(retry_count=max_r - 1)) is None
 
-        # Should not requeue
-        mock_enqueue.assert_not_called()
-        # Should mark FAILED
-        update_calls = [str(c) for c in mock_update.call_args_list]
-        assert any("FAILED" in c for c in update_calls)
+        mock_failure.assert_called_once_with("evt-worker-001", "fail", max_r)
+
+    def test_database_error_after_provider_acceptance_is_not_a_delivery_failure(self):
+        from psycopg import OperationalError
+        from app.worker import process_job
+
+        with (
+            patch("app.worker.get_notification_by_event_id", return_value=None),
+            patch("app.worker.create_notification"),
+            patch("app.worker.update_notification_status", side_effect=[MagicMock(), OperationalError("db offline")]),
+            patch("app.worker.send_notification"),
+            patch("app.worker.record_delivery_failure") as record_failure,
+        ):
+            with pytest.raises(OperationalError, match="db offline"):
+                process_job(self._make_job_dict())
+        record_failure.assert_not_called()
 
 
 class TestControlledFailureInjection:
@@ -335,6 +345,8 @@ class TestControlledFailureInjection:
                 send_notification(NotificationJob(**VALID_JOB))
 
         assert REGISTRY.get_sample_value(metric, labels) - before == (1 if status_code == 429 else 0)
+        from hashlib import sha256
+        assert post.call_args.kwargs["headers"]["Idempotency-Key"] == sha256(VALID_JOB["event_id"].encode()).hexdigest()
 
     def test_send_notification_success_when_flag_false(self):
         """When SIMULATE_NOTIFICATION_FAILURE is false, send_notification succeeds."""

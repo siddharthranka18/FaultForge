@@ -32,10 +32,12 @@ class QueueTelemetry:
         try:
             with connect_redis(socket_connect_timeout=2, socket_timeout=2) as redis:
                 depth = redis.llen(config.REDIS_QUEUE)
+                inflight = redis.llen(config.REDIS_INFLIGHT)
                 heartbeat = redis.exists(config.WORKER_HEARTBEAT_KEY)
         except RedisError:
             return
         yield GaugeMetricFamily("notification_queue_depth", "Jobs waiting in the Redis notification queue", value=depth)
+        yield GaugeMetricFamily("notification_inflight_depth", "Claimed notification jobs awaiting acknowledgement", value=inflight)
         yield GaugeMetricFamily("notification_worker_heartbeat_up", "Whether a notification worker has refreshed its Redis heartbeat recently", value=heartbeat)
 
 @app.get("/metrics")

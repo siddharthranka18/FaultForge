@@ -4,7 +4,47 @@ FaultForge runs controlled service failures and checks whether the Incident Engi
 
 ## Run the service smoke suite
 
-On Windows with Docker Desktop, start the existing PostgreSQL and Redis containers. Each service and the Incident Engine must have its local `.venv` and `.env` set up with the development database on `127.0.0.1:15433`. The live run also uses the Incident Engine's configured Gemini credential.
+### Set up a fresh checkout
+
+Start Docker Desktop and wait until `docker info` can reach the server. Use Python 3.12 and run the following from the repository root. Compose uses external volumes, so create them before starting the containers for the first time.
+
+```powershell
+docker volume create faultforge-postgres-data
+docker volume create faultforge-redis-data
+docker compose up -d postgres redis prometheus
+docker compose exec -T postgres pg_isready -U faultforge -d faultforge
+```
+
+Once PostgreSQL is accepting connections, create the service databases if they are missing. The runner creates its own tables in isolated schemas inside these databases.
+
+```powershell
+foreach ($db in 'faultforge_payments', 'faultforge_notifications', 'faultforge_incidents') {
+    $exists = docker compose exec -T postgres psql -U faultforge -d postgres -Atc "SELECT 1 FROM pg_database WHERE datname = '$db'"
+    if ($LASTEXITCODE -ne 0) { throw "Could not check database $db" }
+    if ($exists -ne '1') {
+        docker compose exec -T postgres createdb -U faultforge $db
+        if ($LASTEXITCODE -ne 0) { throw "Could not create database $db" }
+    }
+}
+```
+
+Create the four environments and local configurations. From an existing checkout, the loop preserves any `.env` file already present.
+
+```powershell
+foreach ($service in 'services/orders-service', 'services/payments-service', 'services/notification-worker', 'incident-engine') {
+    if (-not (Test-Path "$service/.venv/Scripts/python.exe")) {
+        py -3.12 -m venv "$service/.venv"
+        if ($LASTEXITCODE -ne 0) { throw "Could not create the environment for $service" }
+    }
+    & "$service/.venv/Scripts/python.exe" -m pip install -r "$service/requirements.txt"
+    if ($LASTEXITCODE -ne 0) { throw "Dependency install failed for $service" }
+    if (-not (Test-Path "$service/.env")) { Copy-Item "$service/.env.example" "$service/.env" }
+}
+```
+
+For live RCA, set `GEMINI_API_KEY` in the ignored `incident-engine/.env` or in your shell environment. With no credential, run with `--telemetry-only`.
+
+### Run and read the results
 
 From the repository root:
 
@@ -21,3 +61,7 @@ The runner creates an isolated stack, uses its own Redis queue and PostgreSQL sc
 | Notifications | Provider HTTP 429, worker unavailable, Redis queue backlog |
 
 Use `--list` to show the case names, repeat `--case <name>` to select a subset, or use `--telemetry-only` to verify the lifecycle without Gemini. The suite needs ports `18001`–`18006` and `19090` free, plus an unused port `15434` for the isolated database-unreachable test. The default APIs on ports `8001`–`8004` can keep running.
+
+In the JSON report, `observed_metric` links the fault to a stored evidence record, `recovery_verified` confirms that the healthy request and alert resolution passed, and `evaluation` shows the RCA outcome in live mode. A nonzero exit means at least one requested case failed. Use `failed_stage` and the printed log directory to locate the failure.
+
+The worker-unavailable case verifies jobs that stay queued while the worker is offline. Add `--worker-crash-regression` to also kill the worker with an in-flight job, once before delivery and once after the local provider accepts it. The provider-acceptance case expects two HTTP requests with the same idempotency key and one delivery.

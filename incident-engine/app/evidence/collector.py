@@ -179,6 +179,11 @@ def get_metric_queries_for_incident(service: str, alert_name: str) -> List[Metri
                 description="Number of jobs waiting in the notification Redis queue",
             ),
             MetricQueryDefinition(
+                name="notification_inflight_depth",
+                query='notification_inflight_depth{job="notification-service"}',
+                description="Number of Redis notification claims still awaiting acknowledgement",
+            ),
+            MetricQueryDefinition(
                 name="notification_worker_heartbeat_up",
                 query='notification_worker_heartbeat_up{job="notification-service"}',
                 description="Whether a worker heartbeat is present in Redis (1 = recent heartbeat, 0 = no recent heartbeat)",

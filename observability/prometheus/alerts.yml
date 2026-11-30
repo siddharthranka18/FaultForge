@@ -68,12 +68,12 @@ groups:
           description: "Notification retry rate is {{ $value | printf \"%.2f\" }} retries/s (threshold > 0.10/s), indicating downstream provider or worker degradation."
 
       - alert: NotificationWorkerUnavailable
-        expr: (notification_worker_heartbeat_up{job="notification-service"} == 0) and (notification_queue_depth{job="notification-service"} > 0)
+        expr: (notification_worker_heartbeat_up{job="notification-service"} == 0) and ((notification_queue_depth{job="notification-service"} + notification_inflight_depth{job="notification-service"}) > 0)
         for: 10s
         labels: {severity: critical, service: notification-service}
         annotations:
-          summary: "Notification worker heartbeat missing while jobs wait"
-          description: "Redis has queued jobs and no recent worker heartbeat."
+          summary: "Notification worker heartbeat missing with unfinished jobs"
+          description: "Redis has queued or claimed jobs and no recent worker heartbeat."
 
       - alert: NotificationQueueBacklog
         expr: (notification_queue_depth{job="notification-service"} >= 5) and (notification_worker_heartbeat_up{job="notification-service"} == 1)
