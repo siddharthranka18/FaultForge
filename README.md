@@ -91,3 +91,5 @@ From `incident-engine`, initialize the database as above and start the Incident 
 ```
 
 Open `http://localhost:8004/dashboard`. Select **All**, **Open**, or **Resolved**, then choose an incident. Diagnosis and recovery citations jump to the corresponding stored evidence. **Refresh** reloads the latest saved data. The dashboard uses the database configured for the running Incident Engine. Smoke-suite incidents live in separate schemas, so use the schema named in the smoke report to browse one of those runs.
+
+**Investigation checks** shows the tool observations attached to the latest validated investigation. Each check shows its outcome, including failed probes and queries with no matching samples. Evidence links open the saved observations. Earlier investigations can have a saved diagnosis with no check history. Run a new live smoke case to record checks for a fresh incident.

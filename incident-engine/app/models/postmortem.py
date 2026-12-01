@@ -47,6 +47,15 @@ class PostmortemRecovery(BaseModel):
     evidence_id: str | None = None
 
 
+class InvestigationCheck(BaseModel):
+    turn: int
+    tool_name: Literal["query_prometheus_metric", "check_service_health", "check_service_alerts"] | None = None
+    status: Literal["observed", "inconclusive", "failed", "blocked"]
+    summary: str
+    timestamp: datetime | None = None
+    evidence_id: str | None = None
+
+
 class IncidentListItem(BaseModel):
     incident_id: str
     title: str
@@ -71,6 +80,7 @@ class IncidentHistory(BaseModel):
     occurrences: int
     timeline: list[PostmortemEvent]
     diagnosis: PostmortemDiagnosis
+    investigation_checks: list[InvestigationCheck] | None = None
     recovery: PostmortemRecovery
     evidence: list[PostmortemEvidence]
 

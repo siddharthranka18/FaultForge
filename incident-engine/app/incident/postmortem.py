@@ -7,9 +7,11 @@ from app.db.repository import (
     get_latest_incident_investigation,
     save_incident_investigation,
 )
+from app.incident.investigation_checks import summarize_investigation_checks
 from app.investigation.models import InvestigationResult
 from app.models.postmortem import (
     IncidentHistoryResponse,
+    InvestigationCheck,
     PostmortemDiagnosis,
     PostmortemEvent,
     PostmortemEvidence,
@@ -39,9 +41,9 @@ def save_validated_diagnosis(result: InvestigationResult) -> bool:
         missing_evidence=diagnosis.missing_evidence,
         recommended_next_action=diagnosis.recommended_next_action,
     )
-    save_incident_investigation(
-        result.incident_id, summary.completed_at, summary.model_dump(mode="json", exclude={"completed_at"}),
-    )
+    snapshot = summary.model_dump(mode="json", exclude={"completed_at"})
+    snapshot["checks"] = [check.model_dump(mode="json") for check in summarize_investigation_checks(result.investigation_trace)]
+    save_incident_investigation(result.incident_id, summary.completed_at, snapshot)
     return True
 
 
@@ -92,6 +94,17 @@ def _recovery(alert_name: str, resolved_at: datetime, evidence: list[dict[str, A
     return PostmortemRecovery(status="not_recorded")
 
 
+def _investigation_checks(saved: dict[str, Any] | None, evidence: list[dict[str, Any]]) -> list[InvestigationCheck] | None:
+    recorded = saved.get("checks") if saved else None
+    if recorded is None:
+        return None
+    evidence_ids = {item["evidence_id"] for item in evidence if item["evidence_type"] == "diagnostic_check"}
+    return [InvestigationCheck.model_validate({
+        **check,
+        "evidence_id": check.get("evidence_id") if check.get("evidence_id") in evidence_ids else None,
+    }) for check in recorded]
+
+
 def build_incident_history(incident: dict[str, Any]) -> IncidentHistoryResponse:
     incident_id = incident["incident_id"]
     detected_at = _utc(incident["detected_at"])
@@ -132,4 +145,5 @@ def build_incident_history(incident: dict[str, Any]) -> IncidentHistoryResponse:
         severity=incident["severity"], detected_at=detected_at, resolved_at=resolved_at,
         occurrences=incident["occurrences"], timeline=sorted(timeline, key=lambda event: event.timestamp),
         evidence=evidence, diagnosis=diagnosis, recovery=recovery,
+        investigation_checks=_investigation_checks(saved, records),
     )

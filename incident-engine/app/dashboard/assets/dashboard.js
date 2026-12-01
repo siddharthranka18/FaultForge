@@ -218,6 +218,52 @@ function recoverySection(incident) {
     return node;
 }
 
+const checkTools = {
+    query_prometheus_metric: "Prometheus metric",
+    check_service_health: "Service health",
+    check_service_alerts: "Service alerts",
+};
+
+const checkStatuses = {
+    observed: ["Observation recorded", ""],
+    inconclusive: ["Inconclusive", "inconclusive"],
+    failed: ["Check failed", "critical"],
+    blocked: ["Blocked", "warning"],
+};
+
+function investigationChecksSection(checks, evidence) {
+    const node = section("Investigation checks");
+    if (!checks?.length) {
+        const text = checks == null
+            ? "No investigation checks were saved for this incident."
+            : "The saved investigation used existing evidence without running additional checks.";
+        node.append(element("p", text, "muted"));
+        return node;
+    }
+
+    const list = element("ol", null, "investigation-checks");
+    const evidenceById = new Map(evidence.map((item) => [item.evidence_id, item]));
+    for (const check of checks) {
+        const entry = element("li", null, "investigation-check");
+        const heading = element("div", null, "check-heading");
+        const title = checkTools[check.tool_name] || "Diagnostic check";
+        heading.append(element("h4", title), chip(...checkStatuses[check.status]));
+        entry.append(heading);
+        if (check.timestamp) entry.append(dateTime(check.timestamp, "check-time"));
+        const record = evidenceById.get(check.evidence_id);
+        if (record) entry.append(element("code", record.name, "check-target"));
+        entry.append(element("p", check.summary));
+        if (record) {
+            const link = element("p", null, "check-link");
+            link.append(evidenceLink(record.evidence_id, "View check evidence"));
+            entry.append(link);
+        }
+        list.append(entry);
+    }
+    node.append(list);
+    return node;
+}
+
 function timelineSection(events) {
     const node = section("Timeline");
     const list = element("ol", null, "timeline");
@@ -284,7 +330,12 @@ function renderDetail(incident) {
     const outcomes = element("div", null, "outcomes");
     outcomes.append(diagnosisSection(incident.diagnosis), recoverySection(incident));
     const body = element("div", null, "detail-body");
-    body.append(outcomes, timelineSection(incident.timeline), evidenceSection(incident.evidence));
+    body.append(
+        outcomes,
+        investigationChecksSection(incident.investigation_checks, incident.evidence),
+        timelineSection(incident.timeline),
+        evidenceSection(incident.evidence),
+    );
     get("detail").replaceChildren(detailHeader(incident), body);
 }
 

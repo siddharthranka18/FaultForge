@@ -102,6 +102,14 @@ h1 { margin: 0; font-size: clamp(1.85rem, 3vw, 2.65rem); letter-spacing: -.045em
 .citations { display: flex; flex-wrap: wrap; gap: .4rem .75rem; margin-top: .65rem; font-size: .875rem; }
 .citations a { overflow-wrap: anywhere; }
 
+.investigation-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: .45rem; }
+.investigation-check { padding: .75rem 1rem; border: 1px solid var(--border); border-radius: .5rem; background: #151f2d; }
+.check-heading { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .75rem; }
+.check-heading h4 { margin: 0; font-size: .95rem; }
+.check-time { display: block; color: var(--muted); font-size: .875rem; margin-top: .3rem; }
+.check-target { display: block; color: var(--muted); font-size: .875rem; margin-top: .45rem; overflow-wrap: anywhere; }
+.check-link { font-size: .875rem; }
+
 .timeline { list-style: none; margin: 0; padding: 0 0 0 .45rem; }
 .timeline li { position: relative; border-left: 1px solid var(--border); padding: 0 0 .9rem 1.15rem; }
 .timeline li:last-child { padding-bottom: 0; border-left-color: transparent; }
