@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <title>Benchmarks | FaultForge</title>
+    <link rel="stylesheet" href="/dashboard/assets/dashboard.css">
+    <script src="/dashboard/assets/benchmarks.js" defer></script>
+</head>
+<body>
+    <header class="top-bar">
+        <a class="brand" href="/dashboard"><span class="brand-mark" aria-hidden="true"></span>FaultForge</a>
+        <nav class="primary-nav" aria-label="Dashboard">
+            <a href="/dashboard">Incidents</a>
+            <a href="/dashboard/benchmarks" aria-current="page">Benchmarks</a>
+        </nav>
+        <span class="mode">Read-only</span>
+    </header>
+    <main class="workspace">
+        <div class="page-heading">
+            <h1>Benchmarks</h1>
+            <button class="control" id="refresh-runs" type="button"><span aria-hidden="true">↻</span> Refresh</button>
+        </div>
+        <noscript>Enable JavaScript to view saved benchmark runs.</noscript>
+        <div class="benchmark-toolbar" id="run-toolbar" hidden>
+            <label for="benchmark-run">Saved run</label>
+            <select id="benchmark-run" class="control"></select>
+        </div>
+        <p id="benchmark-warning" class="muted" role="status" hidden></p>
+        <p id="benchmark-message" class="state-message panel" role="status">Loading benchmark runs…</p>
+        <article id="benchmark-report" hidden>
+            <section class="panel benchmark-summary" aria-label="Run summary">
+                <div class="benchmark-run-heading">
+                    <div class="chips"><span id="run-mode" class="chip"></span><h2 id="run-source"></h2></div>
+                    <p id="run-method" class="muted"></p>
+                </div>
+                <dl id="benchmark-counts" class="benchmark-counts"></dl>
+                <p id="benchmark-validation" class="benchmark-validation muted"></p>
+            </section>
+            <section class="panel benchmark-results" aria-labelledby="scenario-results">
+                <h2 id="scenario-results">Scenario results</h2>
+                <div class="benchmark-table-scroll" tabindex="0" role="region" aria-label="Scenario results table">
+                    <table class="benchmark-table" aria-labelledby="scenario-results">
+                        <thead>
+                            <tr>
+                                <th scope="col">Scenario</th>
+                                <th scope="col">Diagnosis</th>
+                                <th scope="col">Confidence</th>
+                                <th scope="col">Evidence validation</th>
+                                <th scope="col">Tool calls</th>
+                            </tr>
+                        </thead>
+                        <tbody id="benchmark-scenarios"></tbody>
+                    </table>
+                </div>
+            </section>
+        </article>
+    </main>
+</body>
+</html>

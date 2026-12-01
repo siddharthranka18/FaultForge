@@ -21,6 +21,7 @@ from app.db.repository import get_incident_by_id, get_evidence_by_incident_id, l
 from app.detection.detector import normalize_alert
 from app.detection.poller import poller
 from app.evidence import collect_incident_evidence
+from app.evaluation.benchmark_reports import BenchmarkIndex, BenchmarkRun, get_benchmark_run, list_benchmark_runs
 from app.incident.manager import handle_firing_alert, resolve_incident_by_id
 from app.incident.postmortem import build_incident_history, save_validated_diagnosis
 from app.models.postmortem import IncidentHistoryResponse, IncidentListResponse, PostmortemResponse
@@ -57,6 +58,28 @@ app.mount("/dashboard/assets", StaticFiles(directory=DASHBOARD / "assets"), name
 @app.get("/dashboard", include_in_schema=False)
 def incident_dashboard():
     return FileResponse(DASHBOARD / "index.html", media_type="text/html")
+
+
+@app.get("/dashboard/benchmarks", include_in_schema=False)
+def benchmark_dashboard():
+    return FileResponse(DASHBOARD / "benchmarks.html", media_type="text/html")
+
+
+@app.get("/api/v1/benchmarks", response_model=BenchmarkIndex)
+def list_benchmarks_endpoint():
+    return list_benchmark_runs()
+
+
+@app.get("/api/v1/benchmarks/{run_id}", response_model=BenchmarkRun)
+def get_benchmark_endpoint(run_id: str):
+    try:
+        report = get_benchmark_run(run_id)
+    except (OSError, ValueError) as err:
+        raise HTTPException(status_code=422, detail="The benchmark report could not be read") from err
+    if report is None:
+        raise HTTPException(status_code=404, detail="Benchmark run not found")
+    return report
+
 
 @app.get("/health")
 def health_check():

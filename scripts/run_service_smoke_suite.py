@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import ExitStack, contextmanager
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -394,7 +395,7 @@ class SmokeStack:
             )
         wait_for(case_idle, f"{scenario.affected_service} to have no active incidents")
         stage = "fault"
-        report = {"service": service, "case": case, "scenario_id": scenario_id}
+        report = {"service": service, "case": case, "scenario_id": scenario_id, "scenario_name": scenario.name}
         print(f"{service}/{case}: injecting fault", flush=True)
         try:
             with self.fault(case) as jobs:
@@ -468,8 +469,12 @@ class SmokeStack:
         evidence = self.http.get(f"{url}/evidence", timeout=20).raise_for_status().json()["evidence"]
         score = evaluate_rca_prediction({"predicted_service": scenario.affected_service, **result}, scenario, observed_evidence=evidence)
         diagnosis = result["investigation"]
-        report.update(diagnosis=diagnosis["suspected_root_cause"], confidence=diagnosis["confidence"],
-                      evidence_ids=diagnosis["supporting_evidence_ids"], evaluation=score.correctness.value)
+        report.update(
+            diagnosis=diagnosis["suspected_root_cause"], confidence=diagnosis["confidence"],
+            evidence_ids=diagnosis["supporting_evidence_ids"], evaluation=score.correctness.value,
+            validation_passed=result["validation"]["is_valid"],
+            tool_calls_count=score.diagnostic_efficiency.tool_calls_count if score.diagnostic_efficiency else None,
+        )
 
 
 def main():
@@ -506,7 +511,10 @@ def main():
                 results.append({"service": case[0], "case": case[1], "passed": False, "error": str(exc)})
     finally:
         stack.cleanup()
-    report = {"schema": stack.tag, "mode": "telemetry-only" if args.telemetry_only else "live", "results": results}
+    report = {
+        "schema": stack.tag, "mode": "telemetry-only" if args.telemetry_only else "live",
+        "timestamp": datetime.now(timezone.utc).isoformat(), "results": results,
+    }
     if crash_results is not None:
         report["worker_crash_regression"] = crash_results
     if args.report:
