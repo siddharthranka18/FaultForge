@@ -3,6 +3,7 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List, Set, Union
 from psycopg import Connection
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from app.db.database import get_connection
 from app.models.evidence import generate_evidence_id
@@ -215,6 +216,20 @@ def get_incident_by_id(incident_id: str) -> Optional[Dict[str, Any]]:
                 "created_at": row[13],
                 "updated_at": row[14],
             }
+
+def list_incidents(state: Optional[str], limit: int, offset: int) -> List[Dict[str, Any]]:
+    """Read the incident list in detection order, with stable ordering for tied timestamps."""
+    with get_connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+        cur.execute("""
+            SELECT incident_id, title, service, alert_name, severity, status,
+                   detected_at AT TIME ZONE 'UTC' AS detected_at
+            FROM incidents
+            WHERE (%s::text IS NULL OR status = %s)
+            ORDER BY detected_at DESC, id DESC
+            LIMIT %s OFFSET %s;
+        """, (state, state, limit, offset))
+        return cur.fetchall()
+
 
 def get_alerts_by_incident_id(incident_id: str) -> List[Dict[str, Any]]:
     """Retrieve all correlated raw alert records for a specific incident."""

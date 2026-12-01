@@ -1,7 +1,10 @@
 from contextlib import asynccontextmanager
 import logging
-from typing import List, Union, Optional
-from fastapi import FastAPI, HTTPException, Response, status
+from pathlib import Path
+from typing import Annotated, List, Literal, Optional, Union
+from fastapi import FastAPI, HTTPException, Query, Response, status
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from psycopg import Error as DatabaseError
 from app.db.database import get_connection
 from app.models.schemas import (
@@ -14,13 +17,13 @@ from app.models.schemas import (
     PollerStatusResponse,
     IncidentEvidenceResponse,
 )
-from app.db.repository import get_incident_by_id, get_evidence_by_incident_id
+from app.db.repository import get_incident_by_id, get_evidence_by_incident_id, list_incidents
 from app.detection.detector import normalize_alert
 from app.detection.poller import poller
 from app.evidence import collect_incident_evidence
 from app.incident.manager import handle_firing_alert, resolve_incident_by_id
-from app.incident.postmortem import build_postmortem, save_validated_diagnosis
-from app.models.postmortem import PostmortemResponse
+from app.incident.postmortem import build_incident_history, save_validated_diagnosis
+from app.models.postmortem import IncidentHistoryResponse, IncidentListResponse, PostmortemResponse
 from app.investigation import (
     investigate_incident,
     IncidentNotFoundError,
@@ -47,6 +50,13 @@ async def lifespan(app: FastAPI):
     await poller.stop()
 
 app = FastAPI(title="FaultForge Incident Engine", version="1.0.0", lifespan=lifespan)
+DASHBOARD = Path(__file__).with_name("dashboard")
+app.mount("/dashboard/assets", StaticFiles(directory=DASHBOARD / "assets"), name="dashboard-assets")
+
+
+@app.get("/dashboard", include_in_schema=False)
+def incident_dashboard():
+    return FileResponse(DASHBOARD / "index.html", media_type="text/html")
 
 @app.get("/health")
 def health_check():
@@ -133,6 +143,34 @@ def get_poller_status():
     """Report whether polling is enabled, running, last poll times, and alert metrics."""
     return poller.get_status()
 
+@app.get("/api/v1/incidents", response_model=IncidentListResponse)
+def list_incidents_endpoint(
+    state: Literal["OPEN", "RESOLVED"] | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    """List saved incidents, newest first."""
+    try:
+        incidents = list_incidents(state, limit + 1, offset)
+        return {"incidents": incidents[:limit], "has_more": len(incidents) > limit}
+    except DatabaseError as err:
+        logger.warning("Incident list unavailable: %s", type(err).__name__)
+        raise HTTPException(status_code=503, detail="Incident records are unavailable") from err
+
+
+@app.get("/api/v1/incidents/{incident_id}", response_model=IncidentHistoryResponse)
+def get_incident_history(incident_id: str):
+    """Read the stored timeline, investigation, and recovery details for any incident."""
+    try:
+        incident = get_incident_by_id(incident_id)
+        if incident is None:
+            raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found")
+        return build_incident_history(incident)
+    except DatabaseError as err:
+        logger.warning("Incident history unavailable for %s: %s", incident_id, type(err).__name__)
+        raise HTTPException(status_code=503, detail="Incident records are unavailable") from err
+
+
 @app.get(
     "/api/v1/incidents/{incident_id}/evidence",
     response_model=IncidentEvidenceResponse,
@@ -176,7 +214,7 @@ def get_incident_postmortem(incident_id: str):
             raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found")
         if incident["status"] != "RESOLVED" or incident["resolved_at"] is None:
             raise HTTPException(status_code=409, detail="Postmortems are available after an incident is resolved")
-        return build_postmortem(incident)
+        return PostmortemResponse.model_validate(build_incident_history(incident).model_dump())
     except DatabaseError as err:
         logger.warning("Postmortem records unavailable for %s: %s", incident_id, type(err).__name__)
         raise HTTPException(status_code=503, detail="Postmortem records are unavailable") from err

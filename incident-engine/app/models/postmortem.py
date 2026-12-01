@@ -47,16 +47,41 @@ class PostmortemRecovery(BaseModel):
     evidence_id: str | None = None
 
 
-class PostmortemResponse(BaseModel):
+class IncidentListItem(BaseModel):
+    incident_id: str
+    title: str
+    service: str
+    alert_name: str
+    severity: str
+    status: Literal["OPEN", "RESOLVED"]
+    detected_at: datetime
+
+
+class IncidentListResponse(BaseModel):
+    incidents: list[IncidentListItem]
+    has_more: bool
+
+
+class IncidentHistory(BaseModel):
     incident_id: str
     service: str
     alert_name: str
     severity: str
-    status: Literal["RESOLVED"] = "RESOLVED"
     detected_at: datetime
-    resolved_at: datetime
     occurrences: int
     timeline: list[PostmortemEvent]
     diagnosis: PostmortemDiagnosis
     recovery: PostmortemRecovery
     evidence: list[PostmortemEvidence]
+
+
+class IncidentHistoryResponse(IncidentHistory):
+    title: str
+    description: str | None
+    status: Literal["OPEN", "RESOLVED"]
+    resolved_at: datetime | None
+
+
+class PostmortemResponse(IncidentHistory):
+    status: Literal["RESOLVED"] = "RESOLVED"
+    resolved_at: datetime

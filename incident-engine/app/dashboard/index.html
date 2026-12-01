@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <title>Incidents | FaultForge</title>
+    <link rel="stylesheet" href="/dashboard/assets/dashboard.css">
+    <script src="/dashboard/assets/dashboard.js" defer></script>
+</head>
+<body>
+    <header class="top-bar">
+        <a class="brand" href="/dashboard"><span class="brand-mark" aria-hidden="true"></span>FaultForge</a>
+        <span class="mode">Read-only</span>
+    </header>
+    <main class="workspace">
+        <div class="page-heading">
+            <h1>Incidents</h1>
+            <button class="control" id="refresh" type="button"><span aria-hidden="true">↻</span> Refresh</button>
+        </div>
+        <noscript>Enable JavaScript to view saved incidents.</noscript>
+        <div class="workspace-grid">
+            <section class="panel incident-list" aria-label="Incident list" id="incident-list">
+                <div class="filters" role="group" aria-label="Filter by incident status">
+                    <button type="button" data-state="" aria-pressed="true">All</button>
+                    <button type="button" data-state="OPEN" aria-pressed="false">Open</button>
+                    <button type="button" data-state="RESOLVED" aria-pressed="false">Resolved</button>
+                </div>
+                <p id="list-message" class="state-message" role="status">Loading incidents…</p>
+                <ul id="incidents" class="incidents"></ul>
+                <nav id="pagination" class="pagination" aria-label="Incident pages" hidden>
+                    <button class="control" id="previous" type="button">Previous</button>
+                    <span id="page-number"></span>
+                    <button class="control" id="next" type="button">Next</button>
+                </nav>
+            </section>
+            <section class="panel incident-detail" id="incident-detail" aria-label="Incident details">
+                <p id="detail-message" class="state-message" role="status">Select an incident to see its details.</p>
+                <article id="detail" hidden></article>
+            </section>
+        </div>
+    </main>
+</body>
+</html>

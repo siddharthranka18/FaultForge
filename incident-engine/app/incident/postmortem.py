@@ -9,11 +9,11 @@ from app.db.repository import (
 )
 from app.investigation.models import InvestigationResult
 from app.models.postmortem import (
+    IncidentHistoryResponse,
     PostmortemDiagnosis,
     PostmortemEvent,
     PostmortemEvidence,
     PostmortemRecovery,
-    PostmortemResponse,
     SavedDiagnosis,
 )
 
@@ -92,18 +92,18 @@ def _recovery(alert_name: str, resolved_at: datetime, evidence: list[dict[str, A
     return PostmortemRecovery(status="not_recorded")
 
 
-def build_postmortem(incident: dict[str, Any]) -> PostmortemResponse:
+def build_incident_history(incident: dict[str, Any]) -> IncidentHistoryResponse:
     incident_id = incident["incident_id"]
-    detected_at, resolved_at = _utc(incident["detected_at"]), _utc(incident["resolved_at"])
+    detected_at = _utc(incident["detected_at"])
+    resolved_at = _utc(incident["resolved_at"]) if incident["resolved_at"] else None
     saved = get_latest_incident_investigation(incident_id)
     records = get_evidence_by_incident_id(incident_id)
     diagnosis = _diagnosis(saved, records)
-    recovery = _recovery(incident["alert_name"], resolved_at, records)
+    recovery = _recovery(incident["alert_name"], resolved_at, records) if resolved_at else PostmortemRecovery(status="not_recorded")
 
-    timeline = [
-        PostmortemEvent(kind="detected", timestamp=detected_at, summary="Incident opened."),
-        PostmortemEvent(kind="resolved", timestamp=resolved_at, summary="Incident marked resolved."),
-    ]
+    timeline = [PostmortemEvent(kind="detected", timestamp=detected_at, summary="Incident opened.")]
+    if resolved_at:
+        timeline.append(PostmortemEvent(kind="resolved", timestamp=resolved_at, summary="Incident marked resolved."))
     timeline.extend(
         PostmortemEvent(
             kind="alert_observed", timestamp=_utc(alert["received_at"]),
@@ -126,8 +126,9 @@ def build_postmortem(incident: dict[str, Any]) -> PostmortemResponse:
             kind="investigated", timestamp=_utc(saved["completed_at"]), summary="Latest saved investigation completed.",
         ))
 
-    return PostmortemResponse(
+    return IncidentHistoryResponse(
         incident_id=incident_id, service=incident["service"], alert_name=incident["alert_name"],
+        title=incident["title"], description=incident["description"], status=incident["status"],
         severity=incident["severity"], detected_at=detected_at, resolved_at=resolved_at,
         occurrences=incident["occurrences"], timeline=sorted(timeline, key=lambda event: event.timestamp),
         evidence=evidence, diagnosis=diagnosis, recovery=recovery,

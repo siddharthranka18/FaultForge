@@ -81,3 +81,13 @@ To check the full payment gateway HTTP 503 flow from the repository root:
 ```powershell
 .\incident-engine\.venv\Scripts\python.exe scripts/run_service_smoke_suite.py --case gateway-503 --report tmp/gateway-postmortem-smoke.json
 ```
+
+## Browse incidents in the dashboard
+
+From `incident-engine`, initialize the database as above and start the Incident Engine:
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8004
+```
+
+Open `http://localhost:8004/dashboard`. Select **All**, **Open**, or **Resolved**, then choose an incident. Diagnosis and recovery citations jump to the corresponding stored evidence. **Refresh** reloads the latest saved data. The dashboard uses the database configured for the running Incident Engine. Smoke-suite incidents live in separate schemas, so use the schema named in the smoke report to browse one of those runs.
