@@ -1,6 +1,8 @@
 from contextlib import asynccontextmanager
+import logging
 from typing import List, Union, Optional
 from fastapi import FastAPI, HTTPException, Response, status
+from psycopg import Error as DatabaseError
 from app.db.database import get_connection
 from app.models.schemas import (
     AlertsRequest,
@@ -17,6 +19,8 @@ from app.detection.detector import normalize_alert
 from app.detection.poller import poller
 from app.evidence import collect_incident_evidence
 from app.incident.manager import handle_firing_alert, resolve_incident_by_id
+from app.incident.postmortem import build_postmortem, save_validated_diagnosis
+from app.models.postmortem import PostmortemResponse
 from app.investigation import (
     investigate_incident,
     IncidentNotFoundError,
@@ -32,6 +36,8 @@ from app.investigation import (
     DisallowedActionError,
     ToolExecutionError,
 )
+
+logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -157,6 +163,25 @@ def get_incident_evidence_endpoint(incident_id: str, name: Optional[str] = None)
     )
 
 
+@app.get(
+    "/api/v1/incidents/{incident_id}/postmortem",
+    response_model=PostmortemResponse,
+    responses={404: {"description": "Incident not found"}, 409: {"description": "Incident is not resolved"}},
+)
+def get_incident_postmortem(incident_id: str):
+    """Build a resolved incident's report from saved records without calling Gemini or writing data."""
+    try:
+        incident = get_incident_by_id(incident_id)
+        if incident is None:
+            raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found")
+        if incident["status"] != "RESOLVED" or incident["resolved_at"] is None:
+            raise HTTPException(status_code=409, detail="Postmortems are available after an incident is resolved")
+        return build_postmortem(incident)
+    except DatabaseError as err:
+        logger.warning("Postmortem records unavailable for %s: %s", incident_id, type(err).__name__)
+        raise HTTPException(status_code=503, detail="Postmortem records are unavailable") from err
+
+
 @app.post(
     "/api/v1/incidents/{incident_id}/evidence/collect",
     status_code=status.HTTP_200_OK,
@@ -204,12 +229,18 @@ def investigate_incident_endpoint(
     - Validates evidence references, metric values, and diagnostic recommendations.
     """
     try:
-        return investigate_incident(
+        result = investigate_incident(
             incident_id=incident_id,
             strict=strict,
             iterative=iterative,
             max_turns=max_turns,
         )
+        try:
+            result.postmortem_saved = save_validated_diagnosis(result)
+        except DatabaseError as err:
+            logger.warning("Could not save the investigation for %s: %s", incident_id, type(err).__name__)
+            result.postmortem_saved = False
+        return result
     except IncidentNotFoundError as err:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

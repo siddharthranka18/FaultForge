@@ -1,6 +1,9 @@
 import json
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List, Set, Union
+from psycopg import Connection
+from psycopg.types.json import Jsonb
 from app.db.database import get_connection
 from app.models.evidence import generate_evidence_id
 
@@ -290,6 +293,8 @@ def create_incident_evidence(
     timestamp: Optional[datetime] = None,
     metadata: Optional[Dict[str, Any]] = None,
     description: Optional[str] = None,
+    *,
+    connection: Optional[Connection] = None,
 ) -> Dict[str, Any]:
     """Store a structured telemetry evidence record linked to an incident in incident_evidence."""
     if not evidence_id:
@@ -300,7 +305,7 @@ def create_incident_evidence(
     val_json = json.dumps(value)
     meta_json = json.dumps(metadata if metadata is not None else {})
 
-    with get_connection() as conn:
+    with (nullcontext(connection) if connection is not None else get_connection()) as conn:
         with conn.cursor() as cur:
             cur.execute("""
                 INSERT INTO incident_evidence (
@@ -328,6 +333,28 @@ def create_incident_evidence(
                 "description": row[9],
                 "created_at": row[10],
             }
+
+
+def save_incident_investigation(incident_id: str, completed_at: datetime, summary: Dict[str, Any]) -> None:
+    """Save a completed investigation separately from the telemetry used in future RCA runs."""
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO incident_investigations (incident_id, completed_at, summary)
+            VALUES (%s, %s, %s);
+        """, (incident_id, completed_at, Jsonb(summary)))
+
+
+def get_latest_incident_investigation(incident_id: str) -> Optional[Dict[str, Any]]:
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute("""
+            SELECT completed_at, summary
+            FROM incident_investigations
+            WHERE incident_id = %s
+            ORDER BY completed_at DESC, id DESC
+            LIMIT 1;
+        """, (incident_id,))
+        row = cur.fetchone()
+        return {**row[1], "completed_at": row[0]} if row else None
 
 def get_evidence_by_incident_id(
     incident_id: str,

@@ -65,3 +65,19 @@ Use `--list` to show the case names, repeat `--case <name>` to select a subset, 
 In the JSON report, `observed_metric` links the fault to a stored evidence record, `recovery_verified` confirms that the healthy request and alert resolution passed, and `evaluation` shows the RCA outcome in live mode. A nonzero exit means at least one requested case failed. Use `failed_stage` and the printed log directory to locate the failure.
 
 The worker-unavailable case verifies jobs that stay queued while the worker is offline. Add `--worker-crash-regression` to also kill the worker with an in-flight job, once before delivery and once after the local provider accepts it. The provider-acceptance case expects two HTTP requests with the same idempotency key and one delivery.
+
+## Read an incident postmortem
+
+For an existing Incident Engine database, run the additive schema update from `incident-engine` with `.\.venv\Scripts\python.exe -m app.db.init_db`. Once an incident is resolved, request its postmortem from the running Incident Engine:
+
+```powershell
+Invoke-RestMethod 'http://localhost:8004/api/v1/incidents/<incident-id>/postmortem'
+```
+
+The response includes a chronological timeline, stored evidence, the latest validated investigation with its confidence and citations, and any recorded recovery checks. Older incidents can return `not_recorded` for diagnosis or recovery. Recovery is `verified` when the smoke suite has recorded a successful service check and confirmed the corresponding Prometheus alert cleared. The endpoint reads existing data without calling Gemini. It returns `404` for an unknown incident and `409` for an unresolved incident.
+
+To check the full payment gateway HTTP 503 flow from the repository root:
+
+```powershell
+.\incident-engine\.venv\Scripts\python.exe scripts/run_service_smoke_suite.py --case gateway-503 --report tmp/gateway-postmortem-smoke.json
+```

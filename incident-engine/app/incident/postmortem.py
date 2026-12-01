@@ -1,0 +1,134 @@
+from datetime import datetime, timezone
+from typing import Any
+
+from app.db.repository import (
+    get_alerts_by_incident_id,
+    get_evidence_by_incident_id,
+    get_latest_incident_investigation,
+    save_incident_investigation,
+)
+from app.investigation.models import InvestigationResult
+from app.models.postmortem import (
+    PostmortemDiagnosis,
+    PostmortemEvent,
+    PostmortemEvidence,
+    PostmortemRecovery,
+    PostmortemResponse,
+    SavedDiagnosis,
+)
+
+
+def save_validated_diagnosis(result: InvestigationResult) -> bool:
+    diagnosis = result.investigation
+    if result.status != "success" or not result.validation.is_valid or diagnosis is None:
+        return False
+
+    evidence_ids = list(dict.fromkeys([
+        *diagnosis.supporting_evidence_ids,
+        *(citation.evidence_id for citation in diagnosis.supporting_evidence),
+    ]))
+    summary = SavedDiagnosis(
+        completed_at=result.created_at,
+        provider=result.provider,
+        model=result.model,
+        summary=diagnosis.suspected_root_cause,
+        confidence=diagnosis.confidence.value,
+        confidence_justification=diagnosis.confidence_justification,
+        evidence_ids=evidence_ids,
+        alternative_hypotheses=diagnosis.alternative_hypotheses,
+        missing_evidence=diagnosis.missing_evidence,
+        recommended_next_action=diagnosis.recommended_next_action,
+    )
+    save_incident_investigation(
+        result.incident_id, summary.completed_at, summary.model_dump(mode="json", exclude={"completed_at"}),
+    )
+    return True
+
+
+def _utc(timestamp: datetime) -> datetime:
+    # Legacy incident and alert timestamps are stored as UTC without a time zone.
+    return timestamp.replace(tzinfo=timezone.utc) if timestamp.tzinfo is None else timestamp.astimezone(timezone.utc)
+
+
+def _diagnosis(saved: dict[str, Any] | None, evidence: list[dict[str, Any]]) -> PostmortemDiagnosis:
+    if saved is None:
+        return PostmortemDiagnosis(status="not_recorded", reason="No validated investigation summary was saved.")
+    snapshot = SavedDiagnosis.model_validate(saved)
+    citable_ids = {
+        item["evidence_id"] for item in evidence
+        if (item.get("metadata") or {}).get("success") is not False
+    }
+    if snapshot.summary.strip().casefold() == "inconclusive":
+        snapshot.evidence_ids = [key for key in snapshot.evidence_ids if key in citable_ids]
+        return PostmortemDiagnosis(status="inconclusive", investigation=snapshot)
+    if not snapshot.evidence_ids or any(key not in citable_ids for key in snapshot.evidence_ids):
+        return PostmortemDiagnosis(status="unsubstantiated", reason="The saved diagnosis lacks complete, reviewable evidence citations.")
+    return PostmortemDiagnosis(status="reported", investigation=snapshot)
+
+
+def _recovery(alert_name: str, resolved_at: datetime, evidence: list[dict[str, Any]]) -> PostmortemRecovery:
+    for item in reversed(evidence):
+        if (
+            item["name"] != "service_recovery"
+            or item["evidence_type"] != "timeline"
+            or item["source"] != "smoke_suite"
+            or _utc(item["timestamp"]) < resolved_at
+        ):
+            continue
+        value = item["value"]
+        if not isinstance(value, dict):
+            continue
+        service_check = value.get("service_check")
+        if (
+            value.get("alert_cleared") is True and value.get("alert_name") == alert_name
+            and isinstance(service_check, str) and service_check.strip()
+        ):
+            return PostmortemRecovery(
+                status="verified",
+                verified_at=_utc(item["timestamp"]),
+                checks=[service_check, f"Prometheus cleared {alert_name} before the recovery check completed."],
+                evidence_id=item["evidence_id"],
+            )
+    return PostmortemRecovery(status="not_recorded")
+
+
+def build_postmortem(incident: dict[str, Any]) -> PostmortemResponse:
+    incident_id = incident["incident_id"]
+    detected_at, resolved_at = _utc(incident["detected_at"]), _utc(incident["resolved_at"])
+    saved = get_latest_incident_investigation(incident_id)
+    records = get_evidence_by_incident_id(incident_id)
+    diagnosis = _diagnosis(saved, records)
+    recovery = _recovery(incident["alert_name"], resolved_at, records)
+
+    timeline = [
+        PostmortemEvent(kind="detected", timestamp=detected_at, summary="Incident opened."),
+        PostmortemEvent(kind="resolved", timestamp=resolved_at, summary="Incident marked resolved."),
+    ]
+    timeline.extend(
+        PostmortemEvent(
+            kind="alert_observed", timestamp=_utc(alert["received_at"]),
+            summary=f"{alert['alert_name']} observed as {alert['status']}.", alert_record_id=alert["id"],
+        ) for alert in get_alerts_by_incident_id(incident_id)
+    )
+    evidence = []
+    for record in records:
+        item = PostmortemEvidence.model_validate({**record, "timestamp": _utc(record["timestamp"])})
+        evidence.append(item)
+        verified_recovery = item.evidence_id == recovery.evidence_id
+        timeline.append(PostmortemEvent(
+            kind="recovery_verified" if verified_recovery else "evidence_observed",
+            timestamp=item.timestamp,
+            summary="Service recovery and alert clearance verified." if verified_recovery else item.name,
+            evidence_id=item.evidence_id,
+        ))
+    if saved:
+        timeline.append(PostmortemEvent(
+            kind="investigated", timestamp=_utc(saved["completed_at"]), summary="Latest saved investigation completed.",
+        ))
+
+    return PostmortemResponse(
+        incident_id=incident_id, service=incident["service"], alert_name=incident["alert_name"],
+        severity=incident["severity"], detected_at=detected_at, resolved_at=resolved_at,
+        occurrences=incident["occurrences"], timeline=sorted(timeline, key=lambda event: event.timestamp),
+        evidence=evidence, diagnosis=diagnosis, recovery=recovery,
+    )

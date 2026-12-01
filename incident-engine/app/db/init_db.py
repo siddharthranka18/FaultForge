@@ -125,7 +125,20 @@ def init_db():
                 ON evaluation_scenarios (affected_service);
             """)
 
-    print("Tables 'incidents', 'incident_alerts', 'incident_evidence', and 'evaluation_scenarios' initialized successfully.")
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS incident_investigations (
+                    id BIGSERIAL PRIMARY KEY,
+                    incident_id VARCHAR(64) NOT NULL REFERENCES incidents(incident_id) ON DELETE CASCADE,
+                    completed_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                    summary JSONB NOT NULL
+                );
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_incident_investigations_latest
+                ON incident_investigations (incident_id, completed_at DESC, id DESC);
+            """)
+
+    print("Incident, alert, evidence, investigation, and evaluation tables initialized successfully.")
 
 if __name__ == "__main__":
     init_db()

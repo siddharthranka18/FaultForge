@@ -289,6 +289,7 @@ class InvestigationResult(BaseModel):
     provider: str = Field("google-gemini", description="LLM provider name")
     model: str = Field("gemini-3.5-flash-lite", description="LLM model identifier")
     observed_evidence_count: int = Field(0, description="Total observed evidence records available in context")
+    postmortem_saved: Optional[bool] = Field(None, description="Whether the public API saved this result for postmortems")
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),
         description="Investigation completion timestamp"

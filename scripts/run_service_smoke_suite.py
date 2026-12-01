@@ -22,6 +22,7 @@ from dotenv import dotenv_values
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "incident-engine"))
 
+from app.db.repository import create_incident_evidence
 from app.evaluation.evaluator import evaluate_rca_prediction
 from app.evaluation.scenarios import get_scenario
 
@@ -365,20 +366,24 @@ class SmokeStack:
 
     def recover_case(self, service, case, jobs):
         if service == "orders":
-            self.order().raise_for_status()
-        elif service == "payments":
+            order = self.order().raise_for_status().json()
+            return f"A fresh order ({order['id']}) was created successfully."
+        if service == "payments":
             order_id = self.order().raise_for_status().json()["id"]
-            if self.payment(order_id)["status"] != "SUCCESS":
+            payment = self.payment(order_id)
+            if payment["status"] != "SUCCESS":
                 raise RuntimeError("Recovery payment did not succeed")
-        else:
-            if case in ("worker-unavailable", "redis-backlog"):
-                self.jobs(jobs, "SENT")
-            if case == "redis-backlog":
-                self.worker()
-            self.jobs(self.queue(1), "SENT")
-            if case == "provider-429":
-                self.jobs(jobs, "FAILED", timeout=5)
-            wait_for(lambda: self.metric('notification_queue_depth') == 0, "the isolated Redis queue to drain")
+            return f"A fresh payment ({payment['id']}) was recorded as SUCCESS."
+        if case in ("worker-unavailable", "redis-backlog"):
+            self.jobs(jobs, "SENT")
+        if case == "redis-backlog":
+            self.worker()
+        fresh_jobs = self.queue(1)
+        self.jobs(fresh_jobs, "SENT")
+        if case == "provider-429":
+            self.jobs(jobs, "FAILED", timeout=5)
+        wait_for(lambda: self.metric('notification_queue_depth') == 0, "the isolated Redis queue to drain")
+        return f"A fresh notification ({fresh_jobs[0]}) reached SENT and the ready queue drained."
 
     def run_case(self, service, case, scenario_id, metric, diagnose):
         scenario = get_scenario(scenario_id)
@@ -421,12 +426,27 @@ class SmokeStack:
                     stage = "investigation"
                     self.diagnose(url, scenario, report)
             stage = "recovery"
-            self.recover_case(service, case, jobs)
+            service_check = self.recover_case(service, case, jobs)
             wait_for(case_idle, f"{scenario.expected_alert} to clear and incidents to resolve", timeout=95)
+            with self.connect("incidents") as conn:
+                recovery = create_incident_evidence(
+                    incident_id=key, evidence_type="timeline", source="smoke_suite", name="service_recovery",
+                    value={"alert_name": scenario.expected_alert, "alert_cleared": True, "service_check": service_check},
+                    connection=conn,
+                )
             report["recovery_verified"] = True
             if diagnose and "diagnosis" not in report:
                 stage = "investigation"
                 self.diagnose(url, scenario, report)
+            stage = "postmortem"
+            postmortem = self.http.get(f"{url}/postmortem", timeout=20).raise_for_status().json()
+            if postmortem["recovery"]["evidence_id"] != recovery["evidence_id"]:
+                raise RuntimeError("Postmortem did not cite the verified recovery check")
+            if diagnose and report["evaluation"] == "CORRECT" and postmortem["diagnosis"]["status"] != "reported":
+                raise RuntimeError("Postmortem did not include a citable investigation summary")
+            report["postmortem"] = {
+                "diagnosis_status": postmortem["diagnosis"]["status"], "recovery_evidence_id": recovery["evidence_id"],
+            }
             report["passed"] = not diagnose or report["evaluation"] == "CORRECT"
             if not report["passed"]:
                 report["failed_stage"] = "investigation"
