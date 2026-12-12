@@ -105,6 +105,14 @@ h1 { margin: 0; font-size: clamp(1.85rem, 3vw, 2.65rem); letter-spacing: -.045em
 .citations { display: flex; flex-wrap: wrap; gap: .4rem .75rem; margin-top: .65rem; font-size: .875rem; }
 .citations a { overflow-wrap: anywhere; }
 
+.impact-facts { margin-top: 0; }
+.impact-note { font-size: .875rem; }
+.outcome .impact-metrics { display: grid; gap: .65rem; padding: 0; list-style: none; }
+.impact-metrics li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .15rem .75rem; margin: 0; }
+.impact-metrics li strong { font-size: .9rem; }
+.impact-metrics li div { grid-column: 1 / -1; }
+.impact-value { font-variant-numeric: tabular-nums; }
+
 .investigation-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: .45rem; }
 .investigation-check { padding: .75rem 1rem; border: 1px solid var(--border); border-radius: .5rem; background: #151f2d; }
 .check-heading { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .75rem; }

@@ -7,6 +7,7 @@ from app.db.repository import (
     get_latest_incident_investigation,
     save_incident_investigation,
 )
+from app.incident.impact import build_impact
 from app.incident.investigation_checks import summarize_investigation_checks
 from app.investigation.models import InvestigationResult
 from app.models.postmortem import (
@@ -110,7 +111,10 @@ def build_incident_history(incident: dict[str, Any]) -> IncidentHistoryResponse:
     detected_at = _utc(incident["detected_at"])
     resolved_at = _utc(incident["resolved_at"]) if incident["resolved_at"] else None
     saved = get_latest_incident_investigation(incident_id)
-    records = get_evidence_by_incident_id(incident_id)
+    records = [
+        {**record, "timestamp": _utc(record["timestamp"])}
+        for record in get_evidence_by_incident_id(incident_id)
+    ]
     diagnosis = _diagnosis(saved, records)
     recovery = _recovery(incident["alert_name"], resolved_at, records) if resolved_at else PostmortemRecovery(status="not_recorded")
 
@@ -125,7 +129,7 @@ def build_incident_history(incident: dict[str, Any]) -> IncidentHistoryResponse:
     )
     evidence = []
     for record in records:
-        item = PostmortemEvidence.model_validate({**record, "timestamp": _utc(record["timestamp"])})
+        item = PostmortemEvidence.model_validate(record)
         evidence.append(item)
         verified_recovery = item.evidence_id == recovery.evidence_id
         timeline.append(PostmortemEvent(
@@ -145,5 +149,6 @@ def build_incident_history(incident: dict[str, Any]) -> IncidentHistoryResponse:
         severity=incident["severity"], detected_at=detected_at, resolved_at=resolved_at,
         occurrences=incident["occurrences"], timeline=sorted(timeline, key=lambda event: event.timestamp),
         evidence=evidence, diagnosis=diagnosis, recovery=recovery,
+        impact=build_impact(incident["service"], incident["alert_name"], detected_at, resolved_at, records),
         investigation_checks=_investigation_checks(saved, records),
     )

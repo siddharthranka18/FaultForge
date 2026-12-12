@@ -46,6 +46,20 @@ class PostmortemRecovery(BaseModel):
     checks: list[str] = Field(default_factory=list)
     evidence_id: str | None = None
 
+class ImpactMetric(BaseModel):
+    name: str
+    label: str
+    unit: str
+    window_seconds: int | None = None
+    value: float | None = None
+    timestamp: datetime | None = None
+    evidence_id: str | None = None
+
+
+class IncidentImpact(BaseModel):
+    duration_seconds: float | None
+    metrics: list[ImpactMetric]
+
 
 class InvestigationCheck(BaseModel):
     turn: int
@@ -79,6 +93,7 @@ class IncidentHistory(BaseModel):
     detected_at: datetime
     occurrences: int
     timeline: list[PostmortemEvent]
+    impact: IncidentImpact
     diagnosis: PostmortemDiagnosis
     investigation_checks: list[InvestigationCheck] | None = None
     recovery: PostmortemRecovery

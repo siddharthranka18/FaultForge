@@ -94,6 +94,8 @@ Open `http://localhost:8004/dashboard`. Select **All**, **Open**, or **Resolved*
 
 **Investigation checks** shows the tool observations attached to the latest validated investigation. Each check shows its outcome, including failed probes and queries with no matching samples. Evidence links open the saved observations. Earlier investigations can have a saved diagnosis with no check history. Run a new live smoke case to record checks for a fresh incident.
 
+**Impact** shows the time from incident detection to resolution and the highest saved samples for relevant payment, order, and notification metrics. Each value links to the original evidence. One-minute rates and estimates describe the minute before the sample. The dashboard shows **Not measured** for missing metrics and for the incident-wide total of affected requests or jobs.
+
 ## Browse benchmark results
 
 Open **Benchmarks** in the dashboard or go to `http://localhost:8004/dashboard/benchmarks`. Pick a saved run to see its diagnosis scores, run failures, and per-scenario confidence, evidence validation, and tool calls. The page reads `benchmark_report_*.json` and live `service_smoke_suite_*.json` reports from `evaluation/reports` and its `generated` subdirectory. Mock benchmarks, live-model benchmarks using seeded telemetry, and live service runs are labeled by source.

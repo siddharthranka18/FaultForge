@@ -218,6 +218,63 @@ function recoverySection(incident) {
     return node;
 }
 
+function formatDuration(seconds) {
+    const total = Math.floor(seconds);
+    if (seconds > 0 && total === 0) return "<1 s";
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor(total % 3600 / 60);
+    const parts = [];
+    if (hours) parts.push(`${hours} h`);
+    if (minutes) parts.push(`${minutes} min`);
+    if (total % 60 || !parts.length) parts.push(`${total % 60} s`);
+    return parts.join(" ");
+}
+
+function impactSection(incident) {
+    const node = section("Impact", "outcome");
+    const { duration_seconds, metrics } = incident.impact;
+    const facts = element("dl", null, "facts impact-facts");
+    const duration = duration_seconds != null
+        ? formatDuration(duration_seconds)
+        : incident.status === "OPEN" ? "Ongoing" : "Not recorded";
+    const fields = [
+        ["Incident duration", duration],
+        ["Affected requests or jobs (incident total)", "Not measured"],
+    ];
+    for (const [label, value] of fields) {
+        const field = element("div");
+        field.append(element("dt", label), element("dd", value));
+        facts.append(field);
+    }
+    node.append(facts, element("p", "Duration runs from detection to resolution.", "impact-note muted"));
+    if (!metrics.length) {
+        node.append(element("p", "No service impact metrics are defined for this service.", "muted"));
+        return node;
+    }
+
+    node.append(element("h4", "Highest saved samples"));
+    const list = element("ul", null, "impact-metrics");
+    const number = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 4 });
+    for (const metric of metrics) {
+        const row = element("li");
+        const value = metric.value == null ? "Not measured" : `${number.format(metric.value)} ${metric.unit}`;
+        row.append(element("strong", metric.label), element("span", value, "impact-value"));
+        const context = element("div", null, "impact-note muted");
+        if (metric.window_seconds) context.append(`Trailing ${metric.window_seconds / 60} min`);
+        if (metric.timestamp) {
+            if (metric.window_seconds) context.append(" · ");
+            context.append(dateTime(metric.timestamp));
+        }
+        if (metric.evidence_id) {
+            context.append(" · ", evidenceLink(metric.evidence_id, "View evidence"));
+        }
+        if (context.hasChildNodes()) row.append(context);
+        list.append(row);
+    }
+    node.append(list);
+    return node;
+}
+
 const checkTools = {
     query_prometheus_metric: "Prometheus metric",
     check_service_health: "Service health",
@@ -331,6 +388,7 @@ function renderDetail(incident) {
     outcomes.append(diagnosisSection(incident.diagnosis), recoverySection(incident));
     const body = element("div", null, "detail-body");
     body.append(
+        ...(incident.impact ? [impactSection(incident)] : []),
         outcomes,
         investigationChecksSection(incident.investigation_checks, incident.evidence),
         timelineSection(incident.timeline),
