@@ -1,12 +1,23 @@
 # FaultForge
 
-FaultForge runs controlled service failures and checks whether the Incident Engine can detect, explain, and verify recovery from each one.
+FaultForge runs controlled failures in payments, orders, and notifications. It captures the metrics behind each alert, uses Gemini to investigate the likely cause, and records the checks that confirm recovery. A read-only dashboard brings the incident timeline, diagnosis, and evidence together.
+
+- [Architecture and data flow](docs/architecture.md)
+- [Payment gateway demo and seven-scenario benchmark](docs/demo.md)
+- [Run the tests](#run-the-tests)
 
 ## Run the service smoke suite
 
 ### Set up a fresh checkout
 
-Start Docker Desktop and wait until `docker info` can reach the server. Use Python 3.12 and run the following from the repository root. Compose uses external volumes, so create them before starting the containers for the first time.
+Install Git, Python 3.12, and Docker Desktop with Linux containers. Run the following in PowerShell to clone the project, then start Docker Desktop and wait until `docker info` reports a server version.
+
+```powershell
+git clone https://github.com/siddharthranka18/FaultForge.git
+Set-Location FaultForge
+```
+
+Compose uses external volumes. Create them before starting the containers for the first time. PostgreSQL listens on `15433`, Redis on `6379`, and Prometheus on `9090`.
 
 ```powershell
 docker volume create faultforge-postgres-data
@@ -28,12 +39,14 @@ foreach ($db in 'faultforge_payments', 'faultforge_notifications', 'faultforge_i
 }
 ```
 
-Create the four environments and local configurations. From an existing checkout, the loop preserves any `.env` file already present.
+Create the four environments and local configurations from the repository root. The loop preserves any `.env` file already present. If `py -3.12 --version` fails, replace the first two lines below with the full path to your Python 3.12 executable in `$python312` and an empty array in `$python312Args`.
 
 ```powershell
+$python312 = 'py'
+$python312Args = @('-3.12')
 foreach ($service in 'services/orders-service', 'services/payments-service', 'services/notification-worker', 'incident-engine') {
     if (-not (Test-Path "$service/.venv/Scripts/python.exe")) {
-        py -3.12 -m venv "$service/.venv"
+        & $python312 @python312Args -m venv "$service/.venv"
         if ($LASTEXITCODE -ne 0) { throw "Could not create the environment for $service" }
     }
     & "$service/.venv/Scripts/python.exe" -m pip install -r "$service/requirements.txt"
@@ -109,3 +122,26 @@ $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
 ```
 
 Use **Refresh** after the run finishes. Older smoke reports can show diagnosis grades with evidence validation or tool counts marked **Not recorded**.
+
+## Run the tests
+
+With PostgreSQL and Prometheus running, use the following from `incident-engine`. The tests create incident records in a dedicated schema. Before running them, allow Prometheus a few seconds to finish its first self-scrape so the `up` series is available. The application services can stay stopped.
+
+```powershell
+$testSchema = 'ff_test_' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U faultforge -d faultforge_incidents -c "CREATE SCHEMA $testSchema"
+if ($LASTEXITCODE -ne 0) { throw 'Could not create the test schema' }
+$previousPgOptions = $env:PGOPTIONS
+try {
+    $env:PGOPTIONS = "-c search_path=$testSchema"
+    .\.venv\Scripts\python.exe -m app.db.init_db
+    if ($LASTEXITCODE -ne 0) { throw 'Could not initialize the test schema' }
+    .\.venv\Scripts\python.exe -m pytest tests -q -rs
+    if ($LASTEXITCODE -ne 0) { throw 'Incident Engine tests failed' }
+} finally {
+    $env:PGOPTIONS = $previousPgOptions
+    docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U faultforge -d faultforge_incidents -c "DROP SCHEMA $testSchema CASCADE"
+}
+```
+
+When finished, stop any dashboard process with `Ctrl+C`. Run `docker compose stop` from the repository root to stop the shared infrastructure and keep the saved data.
