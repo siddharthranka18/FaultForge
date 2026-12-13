@@ -1,34 +1,121 @@
+<div align="center">
+
 # FaultForge
 
-FaultForge runs controlled failures in payments, orders, and notifications. It captures the metrics behind each alert, uses Gemini to investigate the likely cause, and records the checks that confirm recovery. A read-only dashboard brings the incident timeline, diagnosis, and evidence together.
+**Controlled Fault Injection, Telemetry Capture & Evidence-Grounded AI Root-Cause Analysis**
 
-- [Architecture and data flow](docs/architecture.md)
-- [Payment gateway demo and seven-scenario benchmark](docs/demo.md)
-- [Run the tests](#run-the-tests)
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-Microservices-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Redis 7](https://img.shields.io/badge/Redis-7-DC382D?style=for-the-badge&logo=redis&logoColor=white)](https://redis.io/)
+[![Prometheus](https://img.shields.io/badge/Prometheus-Observability-E6522C?style=for-the-badge&logo=prometheus&logoColor=white)](https://prometheus.io/)
+[![LangGraph](https://img.shields.io/badge/LangGraph-Agent_Workflow-1C3C3C?style=for-the-badge)](https://langchain-ai.github.io/langgraph/)
+[![Google Gemini](https://img.shields.io/badge/Gemini-google--genai-4285F4?style=for-the-badge&logo=google&logoColor=white)](https://ai.google.dev/)
 
-## Run the service smoke suite
+*Inject real failures across orders, payments, and async Redis notification workers. Capture Prometheus metrics, investigate with a bounded read-only AI agent, validate every citation against stored evidence, and review timelines in a postmortem dashboard.*
 
-### Set up a fresh checkout
+[Architecture](#architecture) • [Key Capabilities](#key-capabilities) • [Fault Scenarios](#7-fault-scenarios--benchmark-coverage) • [Quick Start](#quick-start) • [Dashboard & API](#dashboard--api-reference) • [Tests](#running-tests)
 
-Install Git, Python 3.12, and Docker Desktop with Linux containers. Run the following in PowerShell to clone the project, then start Docker Desktop and wait until `docker info` reports a server version.
+</div>
+
+---
+
+## Why FaultForge?
+
+Most AI-for-SRE demos feed static logs into a single prompt and accept whatever root cause the model invents. **FaultForge** treats autonomous Root-Cause Analysis (RCA) like an engineering system that must be **bounded, verifiable, and benchmarked**:
+
+1. **Real failure propagation:** Controlled outages (HTTP `503` payment gateways, PostgreSQL connection exhaustion, API deadline timeouts, HTTP `429` rate limits, worker crashes, and Redis backlogs) run against live FastAPI services, PostgreSQL, Redis, and Prometheus.
+2. **Iterative, read-only diagnostics:** A LangGraph `StateGraph` agent inspects initial metrics, runs allowlisted Prometheus/health probes (`query_prometheus_metric`, `check_service_health`, `check_service_alerts`), and updates competing hypotheses across up to 4 turns—with **zero shell or mutation authority**.
+3. **Deterministic anti-hallucination validation:** Every diagnosis is programmatically verified to reject fabricated `evidence_id`s, mismatched metric values, uncorroborated `HIGH`-confidence claims, and false execution statements before saving to the postmortem.
+4. **Ground-truth isolation & grading:** Known fault definitions stay in an isolated `evaluation_scenarios` table and are structurally blocked from entering the agent's prompt context.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Runner[Smoke Suite / Traffic] -->|Injects controlled fault| Services[Orders · Payments · Notifications]
+    Services -->|Persists state| PG[(PostgreSQL 16)]
+    Services -->|Queues & claims jobs| Redis[(Redis 7)]
+    Services -->|Exposes /metrics| Prom[Prometheus]
+    Prom -->|Polls /api/v1/alerts & PromQL| Engine[Incident Engine]
+    Engine -->|Incidents, alerts & evidence| PG
+    Engine <-->|Bounded LangGraph loop + tools| Gemini[Gemini Agent]
+    Engine -->|Timeline, diagnosis & checks| UI[Read-Only Dashboard]
+    Runner -->|Grades RCA vs ground truth| Reports[Benchmark Reports]
+    Reports --> UI
+```
+
+### How an Incident Flows End-to-End
+
+1. **Fault & Metrics:** A fault is triggered in `orders-service`, `payments-service`, or `notification-worker`. Services expose Prometheus counters and gauges (including multiprocess metrics for the split notification API + worker).
+2. **Detection & Correlation:** `PrometheusAlertPoller` polls Prometheus every `10s` (alongside push webhooks at `POST /api/v1/alerts`), deduplicates ongoing episodes across restarts, and opens/correlates incidents in PostgreSQL.
+3. **Evidence Snapshot:** `EvidenceCollector` queries service-specific PromQL expressions and persists immutable `incident_evidence` records in PostgreSQL.
+4. **Bounded Investigation:** `DiagnosticAgent` runs a LangGraph loop backed by `GeminiProvider` and `DiagnosticToolRegistry`, calling read-only checks (e.g., `/health/db` to distinguish DB outages from healthy scrapes) and validating citations via `validate_investigation_result()`.
+5. **Recovery & Postmortem:** After the fault clears, the smoke runner verifies a healthy request succeeds and Prometheus resolves the alert; `GET /api/v1/incidents/{id}/postmortem` assembles the chronological timeline, peak impact metrics, checks, diagnosis, and recovery proof.
+
+---
+
+## Key Capabilities
+
+- **Autonomous Iterative RCA (`incident-engine`):** LangGraph `StateGraph` (`investigate -> execute_tool -> finalize / force_finalize`) with structured JSON outputs (`google-genai`) and strict security guardrails (`SecurityViolationError` on shell/remediation keywords, PromQL token filtering, and endpoint allowlists).
+- **Crash-Safe Notification Pipeline (`notification-worker`):** Uses Redis `BLMOVE` into a `:inflight` list, an atomic Lua retry script, a PostgreSQL session advisory lock (`pg_try_advisory_lock`), DB `ON CONFLICT (event_id) DO NOTHING`, and `SHA-256(event_id)` `Idempotency-Key` headers—tested by killing the worker mid-flight before and after provider acceptance.
+- **Restart-Resilient Incident Lifecycle:** Persisted Prometheus `episode_id` tracking prevents duplicate alert storms across restarts and auto-resolves open incidents if an alert cleared while the engine was offline.
+- **Built-in Benchmark & Smoke Harness:** Runs all 7 failure scenarios end-to-end in isolated PostgreSQL schemas (`ff_suite_*`) and a dedicated Redis queue/Prometheus container so your dev data stays untouched.
+
+---
+
+## Services & Infrastructure
+
+| Component | Default Port | Role |
+| :--- | :--- | :--- |
+| **`orders-service`** | `8001` | Order creation API; simulates DB connection slot exhaustion (`503`) and processing deadline timeouts (`504`). |
+| **`payments-service`** | `8002` | Payment lifecycle API calling `orders-service` and a payment gateway; exposes `/health/db` and `payment_database_up`. |
+| **`notification-worker`** | `8003` (API) + Worker | Split FastAPI producer (`202 Accepted` -> Redis) and standalone background consumer with Redis heartbeat & multiprocess `/metrics`. |
+| **`incident-engine`** | `8004` | Alert poller/webhook receiver, evidence collector, LangGraph + Gemini RCA engine, postmortem API, and dashboard. |
+| **PostgreSQL 16** | `15433` | Stores service tables (`orders`, `payments`, `notifications`) and incident/evidence/investigation/evaluation tables. |
+| **Redis 7** | `6379` | Backs `notification_jobs`, `:inflight` crash-recovery list, and worker heartbeats. |
+| **Prometheus** | `9090` | Scrapes all services every `5s` and evaluates 9 alert rules in `observability/prometheus/alerts.yml`. |
+
+---
+
+## 7 Fault Scenarios & Benchmark Coverage
+
+Tracked live smoke results in [evaluation/reports/service_smoke_suite_20261130.json](evaluation/reports/service_smoke_suite_20261130.json) record **7/7 correct diagnoses** and **7/7 verified recoveries**:
+
+| Case (`--case`) | Service | Injected Fault | Prometheus Alert | Key Causal Signal |
+| :--- | :--- | :--- | :--- | :--- |
+| `gateway-503` | Payments | Payment gateway fixture returns HTTP `503` | `HighPaymentFailureRate` | `payment_gateway_503_responses_1m > 0` |
+| `database-unreachable` | Payments | Broken DB connection while API stays up | `PaymentDatabaseUnreachable` | `payment_database_up == 0` & `/health/db` `503` |
+| `database-connection-exhaustion` | Orders | Temporary DB role capped at `CONNECTION LIMIT 2` | `OrdersDatabaseConnectionsExhausted` | `orders_db_connection_rejections_1m > 0` |
+| `processing-timeout` | Orders | `ORDER_PROCESSING_DELAY_SECONDS` > `1s` deadline | `OrderProcessingTimeouts` | `orders_processing_timeouts_1m > 0` |
+| `provider-429` | Notifications | Provider fixture throttles with HTTP `429` | `ExcessiveNotificationRetries` | `notification_provider_429_responses_1m > 0` |
+| `worker-unavailable` | Notifications | Consumer stopped while jobs stay queued | `NotificationWorkerUnavailable` | `notification_worker_heartbeat_up == 0` |
+| `redis-backlog` | Notifications | `PROCESSING_DELAY_SECONDS` causes queue growth | `NotificationQueueBacklog` | `notification_processing_delay_seconds_1m > 0` |
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- **Git**, **Python 3.12**, and **Docker Desktop** (Linux containers)
+- A **Google Gemini API key** for live AI RCA (optional — pass `--telemetry-only` to run without Gemini)
+
+### 1. Clone & Start Infrastructure
+
+Compose uses external Docker volumes. Create them once, start PostgreSQL, Redis, and Prometheus, and initialize the service databases:
 
 ```powershell
 git clone https://github.com/siddharthranka18/FaultForge.git
 Set-Location FaultForge
-```
 
-Compose uses external volumes. Create them before starting the containers for the first time. PostgreSQL listens on `15433`, Redis on `6379`, and Prometheus on `9090`.
-
-```powershell
 docker volume create faultforge-postgres-data
 docker volume create faultforge-redis-data
 docker compose up -d postgres redis prometheus
 docker compose exec -T postgres pg_isready -U faultforge -d faultforge
-```
 
-Once PostgreSQL is accepting connections, create the service databases if they are missing. The runner creates its own tables in isolated schemas inside these databases.
-
-```powershell
 foreach ($db in 'faultforge_payments', 'faultforge_notifications', 'faultforge_incidents') {
     $exists = docker compose exec -T postgres psql -U faultforge -d postgres -Atc "SELECT 1 FROM pg_database WHERE datname = '$db'"
     if ($LASTEXITCODE -ne 0) { throw "Could not check database $db" }
@@ -39,7 +126,7 @@ foreach ($db in 'faultforge_payments', 'faultforge_notifications', 'faultforge_i
 }
 ```
 
-Create the four environments and local configurations from the repository root. The loop preserves any `.env` file already present. If `py -3.12 --version` fails, replace the first two lines below with the full path to your Python 3.12 executable in `$python312` and an empty array in `$python312Args`.
+### 2. Set Up Service Virtual Environments & `.env`
 
 ```powershell
 $python312 = 'py'
@@ -55,79 +142,80 @@ foreach ($service in 'services/orders-service', 'services/payments-service', 'se
 }
 ```
 
-For live RCA, set `GEMINI_API_KEY` in the ignored `incident-engine/.env` or in your shell environment. With no credential, run with `--telemetry-only`.
+> **Enable Live AI RCA:** Add `GEMINI_API_KEY=<your-key>` to `incident-engine/.env` (or export it in your shell).
 
-### Run and read the results
+### 3. Run the Isolated 7-Scenario Smoke Suite
 
-From the repository root:
-
-```powershell
-.\incident-engine\.venv\Scripts\python.exe scripts/run_service_smoke_suite.py --report tmp/service-smoke-latest.json
-```
-
-The runner creates an isolated stack, uses its own Redis queue and PostgreSQL schemas, and runs one fault at a time. It evaluates RCA against the observed evidence and checks that the next healthy request succeeds, Prometheus clears the alert, and the poller resolves all incidents for that service. The runner stops its processes and Prometheus container, revokes the temporary orders login, and retains the test records in isolated schemas.
-
-| Service | Live smoke cases |
-| --- | --- |
-| Payments | Gateway HTTP 503, database unreachable |
-| Orders | PostgreSQL connection slots exhausted, orders API processing deadline exceeded |
-| Notifications | Provider HTTP 429, worker unavailable, Redis queue backlog |
-
-Use `--list` to show the case names, repeat `--case <name>` to select a subset, or use `--telemetry-only` to verify the lifecycle without Gemini. The suite needs ports `18001`–`18006` and `19090` free, plus an unused port `15434` for the isolated database-unreachable test. The default APIs on ports `8001`–`8004` can keep running.
-
-In the JSON report, `observed_metric` links the fault to a stored evidence record, `recovery_verified` confirms that the healthy request and alert resolution passed, and `evaluation` shows the RCA outcome in live mode. A nonzero exit means at least one requested case failed. Use `failed_stage` and the printed log directory to locate the failure.
-
-The worker-unavailable case verifies jobs that stay queued while the worker is offline. Add `--worker-crash-regression` to also kill the worker with an in-flight job, once before delivery and once after the local provider accepts it. The provider-acceptance case expects two HTTP requests with the same idempotency key and one delivery.
-
-## Read an incident postmortem
-
-For an existing Incident Engine database, run the additive schema update from `incident-engine` with `.\.venv\Scripts\python.exe -m app.db.init_db`. Once an incident is resolved, request its postmortem from the running Incident Engine:
-
-```powershell
-Invoke-RestMethod 'http://localhost:8004/api/v1/incidents/<incident-id>/postmortem'
-```
-
-The response includes a chronological timeline, stored evidence, the latest validated investigation with its confidence and citations, and any recorded recovery checks. Older incidents can return `not_recorded` for diagnosis or recovery. Recovery is `verified` when the smoke suite has recorded a successful service check and confirmed the corresponding Prometheus alert cleared. The endpoint reads existing data without calling Gemini. It returns `404` for an unknown incident and `409` for an unresolved incident.
-
-To check the full payment gateway HTTP 503 flow from the repository root:
-
-```powershell
-.\incident-engine\.venv\Scripts\python.exe scripts/run_service_smoke_suite.py --case gateway-503 --report tmp/gateway-postmortem-smoke.json
-```
-
-## Browse incidents in the dashboard
-
-From `incident-engine`, initialize the database as above and start the Incident Engine:
-
-```powershell
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8004
-```
-
-Open `http://localhost:8004/dashboard`. Select **All**, **Open**, or **Resolved**, then choose an incident. Diagnosis and recovery citations jump to the corresponding stored evidence. **Refresh** reloads the latest saved data. The dashboard uses the database configured for the running Incident Engine. Smoke-suite incidents live in separate schemas, so use the schema named in the smoke report to browse one of those runs.
-
-**Investigation checks** shows the tool observations attached to the latest validated investigation. Each check shows its outcome, including failed probes and queries with no matching samples. Evidence links open the saved observations. Earlier investigations can have a saved diagnosis with no check history. Run a new live smoke case to record checks for a fresh incident.
-
-**Impact** shows the time from incident detection to resolution and the highest saved samples for relevant payment, order, and notification metrics. Each value links to the original evidence. One-minute rates and estimates describe the minute before the sample. The dashboard shows **Not measured** for missing metrics and for the incident-wide total of affected requests or jobs.
-
-## Browse benchmark results
-
-Open **Benchmarks** in the dashboard or go to `http://localhost:8004/dashboard/benchmarks`. Pick a saved run to see its diagnosis scores, run failures, and per-scenario confidence, evidence validation, and tool calls. The page reads `benchmark_report_*.json` and live `service_smoke_suite_*.json` reports from `evaluation/reports` and its `generated` subdirectory. Mock benchmarks, live-model benchmarks using seeded telemetry, and live service runs are labeled by source.
-
-From the repository root, save a fresh live service run for the page:
+The suite launches an isolated stack (ports `18001`–`18006`, `19090`, plus unused `15434` for DB-unreachable testing), creates a temporary PostgreSQL schema and Redis queue, injects each fault, grades RCA, and verifies recovery:
 
 ```powershell
 New-Item -ItemType Directory -Path evaluation/reports/generated -Force | Out-Null
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
-.\incident-engine\.venv\Scripts\python.exe scripts/run_service_smoke_suite.py --report "evaluation/reports/generated/service_smoke_suite_$stamp.json"
+.\incident-engine\.venv\Scripts\python.exe scripts/run_service_smoke_suite.py `
+  --report "evaluation/reports/generated/service_smoke_suite_$stamp.json"
 ```
 
-Use **Refresh** after the run finishes. Older smoke reports can show diagnosis grades with evidence validation or tool counts marked **Not recorded**.
+Useful flags:
+- `--list` — print all 7 scenario case names
+- `--case gateway-503` — run one or more specific cases (repeatable)
+- `--telemetry-only` — verify detection, evidence collection, and recovery without calling Gemini
+- `--worker-crash-regression` — kill the notification worker mid-flight (before delivery and after provider acceptance) to verify zero lost/duplicated deliveries
 
-## Run the tests
+---
 
-With PostgreSQL and Prometheus running, use the following from `incident-engine`. The tests create incident records in a dedicated schema. Before running them, allow Prometheus a few seconds to finish its first self-scrape so the `up` series is available. The application services can stay stopped.
+## Dashboard & API Reference
+
+### Launch the Read-Only Dashboard
 
 ```powershell
+Set-Location incident-engine
+.\.venv\Scripts\python.exe -m app.db.init_db
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8004
+```
+
+- **Incident Explorer:** [`http://localhost:8004/dashboard`](http://localhost:8004/dashboard) — Filter **All / Open / Resolved**, inspect peak **Impact** metrics, click evidence citations, review **Investigation checks**, and trace the chronological **Timeline**.
+- **Benchmark Viewer:** [`http://localhost:8004/dashboard/benchmarks`](http://localhost:8004/dashboard/benchmarks) — Compare mock benchmarks, seeded live-model runs, and live service smoke runs from `evaluation/reports`.
+
+<details>
+<summary><strong>Inspecting an isolated smoke-suite run in the dashboard</strong></summary>
+
+Because the smoke suite writes to an isolated PostgreSQL schema (`ff_suite_*`), point a read-only Incident Engine instance at that schema:
+
+```powershell
+$run = Get-Content tmp/gateway-demo.json -Raw | ConvertFrom-Json
+$incidentId = $run.results[0].incident_id
+$env:PGOPTIONS = "-c search_path=$($run.schema) -c default_transaction_read_only=on"
+$env:ENABLE_PROMETHEUS_POLLING = 'false'
+Set-Location incident-engine
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8005
+# Open http://127.0.0.1:8005/dashboard?incident=$incidentId
+```
+
+</details>
+
+### Key `incident-engine` Endpoints
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/health` | Verifies Incident Engine and PostgreSQL connectivity. |
+| `POST` | `/api/v1/alerts` | Ingests Alertmanager-style payloads (`201` if new incident opened, `200` if correlated). |
+| `GET` | `/api/v1/poller/status` | Reports background Prometheus poller state and cycle counters. |
+| `GET` | `/api/v1/incidents` | Lists incidents (`state=OPEN\|RESOLVED`, `limit`, `offset`). |
+| `GET` | `/api/v1/incidents/{id}` | Returns full incident timeline, evidence, impact, checks, and diagnosis. |
+| `POST` | `/api/v1/incidents/{id}/evidence/collect` | Snapshots live Prometheus metrics into `incident_evidence`. |
+| `POST` | `/api/v1/incidents/{id}/investigate` | Runs LangGraph + Gemini RCA (`strict`, `iterative`, `max_turns` query params). |
+| `POST` | `/api/v1/incidents/{id}/resolve` | Marks an `OPEN` incident `RESOLVED`. |
+| `GET` | `/api/v1/incidents/{id}/postmortem` | Returns resolved postmortem report (`404` unknown, `409` if still `OPEN`). |
+| `GET` | `/api/v1/benchmarks` & `/{run_id}` | Lists and loads benchmark/smoke JSON reports. |
+
+---
+
+## Running Tests
+
+With PostgreSQL and Prometheus running (`docker compose up -d postgres redis prometheus`), run the Incident Engine test suite against an ephemeral schema:
+
+```powershell
+Set-Location incident-engine
 $testSchema = 'ff_test_' + [guid]::NewGuid().ToString('N').Substring(0, 10)
 docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U faultforge -d faultforge_incidents -c "CREATE SCHEMA $testSchema"
 if ($LASTEXITCODE -ne 0) { throw 'Could not create the test schema' }
@@ -144,4 +232,36 @@ try {
 }
 ```
 
-When finished, stop any dashboard process with `Ctrl+C`. Run `docker compose stop` from the repository root to stop the shared infrastructure and keep the saved data.
+---
+
+## Project Structure
+
+```text
+FaultForge/
+├── compose.yaml                        # PostgreSQL 16, Redis 7, and Prometheus services
+├── incident-engine/                    # Poller, EvidenceCollector, LangGraph RCA agent, Dashboard & Tests
+│   └── app/
+│       ├── detection/                  # PrometheusAlertPoller & alert normalization
+│       ├── evidence/                   # PromQL snapshot collector
+│       ├── incident/                   # Lifecycle manager, impact metrics & postmortem builder
+│       ├── investigation/              # DiagnosticAgent (LangGraph), GeminiProvider, tools & validator
+│       ├── evaluation/                 # Ground-truth scenarios, context isolation & RCA scorer
+│       └── dashboard/                  # Read-only HTML/CSS/JS incident & benchmark UI
+├── services/
+│   ├── orders-service/                 # FastAPI orders API (:8001) + DB/timeout fault hooks
+│   ├── payments-service/               # FastAPI payments API (:8002) + /health/db probe
+│   └── notification-worker/            # Producer API (:8003) + Redis BLMOVE consumer & Lua retry loop
+├── observability/prometheus/           # Scrape configs (prometheus.yml, smoke.yml) & 9 alert rules
+├── scripts/                            # Isolated 7-scenario smoke runner & provider HTTP fixtures
+├── evaluation/reports/                 # Tracked mock, live-model, and live-service benchmark reports
+├── docs/                               # Architecture notes & walkthrough demo guide
+└── INTERVIEW_DECISION_DOC.md           # Deep-dive engineering decisions, bottlenecks & trade-offs
+```
+
+---
+
+## Further Reading
+
+- **[Architecture & Data Flow](docs/architecture.md)** — Component breakdown and incident flow walkthrough.
+- **[Interactive Demo Guide](docs/demo.md)** — Step-by-step walkthrough for a single `gateway-503` incident and the 7-scenario benchmark.
+- **[Engineering Decision Doc](INTERVIEW_DECISION_DOC.md)** — Detailed trade-offs, crash-recovery internals, scale bottlenecks, and production improvements.

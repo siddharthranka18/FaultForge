@@ -50,3 +50,5 @@ models/cache/
 # Generated files
 *.tmp
 *.bak
+
+INTERVIEW_DECISION_DOC.md
