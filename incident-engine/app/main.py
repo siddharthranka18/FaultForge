@@ -6,7 +6,7 @@ from fastapi import FastAPI, HTTPException, Query, Response, status
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg import Error as DatabaseError
-from app.db.database import get_connection
+from app.db.database import close_pool, get_connection
 from app.models.schemas import (
     AlertsRequest,
     AlertmanagerWebhookPayload,
@@ -49,6 +49,7 @@ async def lifespan(app: FastAPI):
         poller.start()
     yield
     await poller.stop()
+    close_pool()
 
 app = FastAPI(title="FaultForge Incident Engine", version="1.0.0", lifespan=lifespan)
 DASHBOARD = Path(__file__).with_name("dashboard")
@@ -280,6 +281,7 @@ def investigate_incident_endpoint(
     strict: bool = True,
     iterative: bool = True,
     max_turns: int = 4,
+    force_refresh: bool = False,
 ):
     """
     Trigger an AI-assisted root cause investigation for an incident.
@@ -290,11 +292,13 @@ def investigate_incident_endpoint(
     - Validates evidence references, metric values, and diagnostic recommendations.
     """
     try:
+        kwargs = {"force_refresh": True} if force_refresh else {}
         result = investigate_incident(
             incident_id=incident_id,
             strict=strict,
             iterative=iterative,
             max_turns=max_turns,
+            **kwargs,
         )
         try:
             result.postmortem_saved = save_validated_diagnosis(result)

@@ -1,6 +1,7 @@
 fastapi
 uvicorn[standard]
 psycopg[binary]
+psycopg-pool>=3.2.0
 python-dotenv
 redis
 pydantic

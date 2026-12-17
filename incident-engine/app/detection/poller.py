@@ -1,4 +1,5 @@
 import asyncio
+from collections import OrderedDict
 import logging
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List, Set
@@ -55,9 +56,18 @@ class PrometheusAlertPoller:
         self.total_alerts_ingested: int = 0
         self.total_alerts_resolved: int = 0
 
-        self._seen_episodes: Set[str] = set()
+        self._seen_episodes: "OrderedDict[str, None]" = OrderedDict()
+        self._max_seen_episodes: int = 10_000
         self._tracked_firing_alerts: Dict[str, Dict[str, Any]] = {}
         self._restore_open_incidents = False
+
+    def _remember_episode(self, episode_id: str) -> None:
+        if not episode_id:
+            return
+        self._seen_episodes[episode_id] = None
+        self._seen_episodes.move_to_end(episode_id)
+        while len(self._seen_episodes) > self._max_seen_episodes:
+            self._seen_episodes.popitem(last=False)
 
     @staticmethod
     def compute_alert_identity(labels: Dict[str, Any]) -> str:
@@ -89,7 +99,8 @@ class PrometheusAlertPoller:
         """Load already ingested episode IDs from PostgreSQL to survive process restarts."""
         try:
             persisted = get_all_ingested_episode_ids()
-            self._seen_episodes.update(persisted)
+            for ep in persisted:
+                self._remember_episode(ep)
             logger.info("Loaded %d ingested alert episodes from database.", len(persisted))
         except Exception as exc:
             logger.warning("Failed to load persisted alert episodes from database: %s", exc)
@@ -205,7 +216,7 @@ class PrometheusAlertPoller:
                             if active_inc:
                                 incident_id = active_inc["incident_id"]
                     elif is_alert_episode_ingested(episode_id):
-                        self._seen_episodes.add(episode_id)
+                        self._remember_episode(episode_id)
                         tracked = self._tracked_firing_alerts.get(identity)
                         if tracked and tracked.get("incident_id"):
                             incident_id = tracked["incident_id"]
@@ -223,7 +234,7 @@ class PrometheusAlertPoller:
                         outcome = handle_firing_alert(signal)
                         incident_id = outcome.get("incident_id")
 
-                        self._seen_episodes.add(episode_id)
+                        self._remember_episode(episode_id)
                         self.alerts_ingested_last_cycle += 1
                         self.total_alerts_ingested += 1
 

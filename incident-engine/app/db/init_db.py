@@ -61,6 +61,10 @@ def init_db():
                 ON incidents (service, alert_name, status);
             """)
 
+            cur.execute("""
+                DROP INDEX IF EXISTS uq_incidents_open_service_alert;
+            """)
+
             # 2. Correlated Alerts Timeline Table
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS incident_alerts (
@@ -74,6 +78,17 @@ def init_db():
                     raw_payload JSONB,
                     received_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
+            """)
+
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_incident_alerts_incident_id
+                ON incident_alerts (incident_id);
+            """)
+
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_incident_alerts_episode_id
+                ON incident_alerts ((raw_payload->>'episode_id'))
+                WHERE raw_payload->>'episode_id' IS NOT NULL;
             """)
 
             # 3. Telemetry Evidence Table

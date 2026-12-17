@@ -35,6 +35,7 @@ from app.db.database import worker_queue_guard
 from app.metrics import (
     notifications_processed_total,
     notifications_failed_total,
+    notifications_dlq_total,
     notification_retries_total,
     notification_provider_responses_total,
     notification_processing_delay_seconds_total,
@@ -42,10 +43,18 @@ from app.metrics import (
 from app.db.repository import (
     create_notification,
     get_notification_by_event_id,
+    get_stale_pending_notifications,
     update_notification_status,
     record_delivery_failure,
 )
-from app.queue.redis_client import claim_notification, connect_redis, finish_notification
+from app.queue.redis_client import (
+    active_event_ids_in_redis,
+    claim_notification,
+    connect_redis,
+    dead_letter_notification,
+    enqueue_notification,
+    finish_notification,
+)
 from app.schemas import NotificationJob, NotificationStatus
 
 logging.basicConfig(
@@ -231,26 +240,98 @@ def run_worker() -> None:
             time.sleep(2)
 
 
+def compute_retry_backoff_seconds(retry_count: int) -> float:
+    """Calculate exponential retry backoff delay in seconds, capped at RETRY_BACKOFF_MAX_SECONDS."""
+    if config.RETRY_BACKOFF_BASE_SECONDS <= 0:
+        return 0.0
+    exponent = max(0, retry_count - 1)
+    return min(config.RETRY_BACKOFF_MAX_SECONDS, config.RETRY_BACKOFF_BASE_SECONDS * (2 ** exponent))
+
+
+def sweep_stale_pending_outbox(redis) -> int:
+    """Re-enqueue PENDING notifications missing from Redis (recovers after Redis restarts)."""
+    stale_rows = get_stale_pending_notifications(older_than_seconds=config.OUTBOX_SWEEP_AGE_SECONDS)
+    if not stale_rows:
+        return 0
+    in_redis = active_event_ids_in_redis(redis)
+    requeued = 0
+    for row in stale_rows:
+        event_id = row[1]
+        if event_id in in_redis:
+            continue
+        enqueue_notification(redis, {
+            "event_id": event_id,
+            "order_id": row[2],
+            "recipient": row[3],
+            "notification_type": row[4],
+            "message": row[5],
+            "retry_count": row[7],
+        })
+        requeued += 1
+    if requeued:
+        log.info("[worker] Outbox sweeper re-enqueued %d stale PENDING job(s)", requeued)
+    return requeued
+
+
+_claim_crash_counts: dict[str, int] = {}
+
+
 def _consume_queue(redis, verify_guard) -> None:
     done = Event()
     heartbeat = Thread(target=_refresh_heartbeat, args=(done,), daemon=True)
     heartbeat.start()
+    last_sweep_at = 0.0
     try:
         while not _shutdown:
             verify_guard()
+            now = time.monotonic()
+            if (now - last_sweep_at) >= config.OUTBOX_SWEEP_INTERVAL_SECONDS:
+                try:
+                    sweep_stale_pending_outbox(redis)
+                except Exception:
+                    log.debug("[worker] Outbox sweep skipped due to error", exc_info=True)
+                last_sweep_at = now
+
             claim = claim_notification(redis)
             if claim is None:
                 continue
             verify_guard()
             try:
                 raw_job = json.loads(claim)
-            except json.JSONDecodeError:
-                log.warning("[worker] Discarding invalid JSON in notification claim")
-                finish_notification(redis, claim)
+            except json.JSONDecodeError as exc:
+                log.warning("[worker] Moving invalid JSON claim to DLQ")
+                dead_letter_notification(redis, claim, f"invalid_json: {exc}")
+                notifications_dlq_total.inc()
                 continue
-            retry = process_job(raw_job)
+
+            try:
+                NotificationJob.model_validate(raw_job)
+            except ValidationError as exc:
+                log.warning("[worker] Moving schema-invalid claim to DLQ: %s", exc)
+                dead_letter_notification(redis, claim, f"validation_error: {exc}")
+                notifications_dlq_total.inc()
+                continue
+
+            try:
+                retry = process_job(raw_job)
+            except Exception as exc:
+                _claim_crash_counts[claim] = _claim_crash_counts.get(claim, 0) + 1
+                if _claim_crash_counts[claim] >= config.MAX_POISON_ATTEMPTS:
+                    log.error(
+                        "[worker] Claim failed %d consecutive times (%s); moving to DLQ",
+                        _claim_crash_counts[claim],
+                        exc,
+                    )
+                    dead_letter_notification(redis, claim, f"poison_pill: {exc}")
+                    notifications_dlq_total.inc()
+                    _claim_crash_counts.pop(claim, None)
+                    continue
+                raise
+
+            _claim_crash_counts.pop(claim, None)
             verify_guard()
-            finish_notification(redis, claim, retry)
+            delay = compute_retry_backoff_seconds(retry.get("retry_count", 1)) if retry is not None else 0.0
+            finish_notification(redis, claim, retry, delay_seconds=delay)
             if retry is not None:
                 notification_retries_total.inc()
     finally:

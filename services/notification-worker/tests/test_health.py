@@ -170,27 +170,46 @@ VALID_JOB = {
 class TestPostNotificationsQueuing:
     def test_valid_job_returns_202(self):
         mock_client = MagicMock()
-        with patch("app.api.health.connect_redis", return_value=mock_client):
-            with patch("app.api.health.enqueue_notification") as mock_enqueue:
-                response = client.post("/notifications", json=VALID_JOB)
+        with (
+            patch("app.api.health.create_notification") as mock_create,
+            patch("app.api.health.connect_redis", return_value=mock_client),
+            patch("app.api.health.enqueue_notification"),
+        ):
+            response = client.post("/notifications", json=VALID_JOB)
 
         assert response.status_code == 202
+        mock_create.assert_called_once()
         data = response.json()
         assert data["status"] == "queued"
         assert data["event_id"] == "evt-test-001"
 
     def test_valid_job_calls_enqueue(self):
         mock_client = MagicMock()
-        with patch("app.api.health.connect_redis", return_value=mock_client):
-            with patch("app.api.health.enqueue_notification") as mock_enqueue:
-                client.post("/notifications", json=VALID_JOB)
-                mock_enqueue.assert_called_once()
+        with (
+            patch("app.api.health.create_notification"),
+            patch("app.api.health.connect_redis", return_value=mock_client),
+            patch("app.api.health.enqueue_notification") as mock_enqueue,
+        ):
+            client.post("/notifications", json=VALID_JOB)
+            mock_enqueue.assert_called_once()
 
-    def test_redis_unavailable_returns_503(self):
-        with patch("app.api.health.connect_redis") as mock_connect:
-            mock_connect.side_effect = Exception("Redis down")
+    def test_db_unavailable_returns_503_before_redis(self):
+        with (
+            patch("app.api.health.create_notification", side_effect=Exception("DB down")),
+            patch("app.api.health.connect_redis") as mock_redis,
+        ):
             response = client.post("/notifications", json=VALID_JOB)
         assert response.status_code == 503
+        mock_redis.assert_not_called()
+
+    def test_redis_unavailable_returns_503_after_db_outbox_write(self):
+        with (
+            patch("app.api.health.create_notification") as mock_create,
+            patch("app.api.health.connect_redis", side_effect=Exception("Redis down")),
+        ):
+            response = client.post("/notifications", json=VALID_JOB)
+        assert response.status_code == 503
+        mock_create.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
@@ -368,3 +387,52 @@ class TestControlledFailureInjection:
             with pytest.raises(RuntimeError) as excinfo:
                 send_notification(job)
             assert "[FAULT INJECTION]" in str(excinfo.value)
+
+
+class TestBackoffDlqAndOutbox:
+    def test_compute_retry_backoff_seconds_exponential(self):
+        from app import config as cfg
+        from app.worker import compute_retry_backoff_seconds
+
+        with patch.object(cfg, "RETRY_BACKOFF_BASE_SECONDS", 1.0), patch.object(cfg, "RETRY_BACKOFF_MAX_SECONDS", 5.0):
+            assert compute_retry_backoff_seconds(1) == 1.0
+            assert compute_retry_backoff_seconds(2) == 2.0
+            assert compute_retry_backoff_seconds(3) == 4.0
+            assert compute_retry_backoff_seconds(4) == 5.0
+
+    def test_finish_notification_schedules_delayed_zset_when_delay_positive(self):
+        from app.queue.redis_client import finish_notification
+
+        mock_redis = MagicMock()
+        finish_notification(mock_redis, '{"event_id":"e1"}', retry={"event_id": "e1", "retry_count": 1}, delay_seconds=2.0)
+        mock_redis.eval.assert_called_once()
+        args = mock_redis.eval.call_args.args
+        assert "ZADD" in args[0]
+
+    def test_dead_letter_notification_uses_dlq_lua(self):
+        from app.queue.redis_client import dead_letter_notification
+
+        mock_redis = MagicMock()
+        mock_redis.eval.return_value = 1
+        moved = dead_letter_notification(mock_redis, "bad-json", "invalid_json")
+        assert moved == 1
+        mock_redis.eval.assert_called_once()
+
+    def test_sweep_stale_pending_outbox_requeues_missing_events(self):
+        from app.worker import sweep_stale_pending_outbox
+
+        stale = [
+            (1, "evt-missing", 10, "a@b.com", "PAYMENT_SUCCESS", "hi", "PENDING", 0, None, None, None),
+            (2, "evt-present", 11, "a@b.com", "PAYMENT_SUCCESS", "hi", "PENDING", 0, None, None, None),
+        ]
+        mock_redis = MagicMock()
+        with (
+            patch("app.worker.get_stale_pending_notifications", return_value=stale),
+            patch("app.worker.active_event_ids_in_redis", return_value={"evt-present"}),
+            patch("app.worker.enqueue_notification") as mock_enq,
+        ):
+            count = sweep_stale_pending_outbox(mock_redis)
+
+        assert count == 1
+        mock_enq.assert_called_once()
+        assert mock_enq.call_args.args[1]["event_id"] == "evt-missing"

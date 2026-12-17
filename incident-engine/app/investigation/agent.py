@@ -541,6 +541,7 @@ class DiagnosticAgent:
             provider=active_provider.provider_name,
             model=active_provider.model_name,
             observed_evidence_count=len(accumulated_evidence),
+            token_usage=getattr(active_provider, "last_token_usage", None),
             created_at=datetime.now(timezone.utc),
         )
 

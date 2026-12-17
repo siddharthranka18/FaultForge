@@ -22,6 +22,8 @@ from app.models.postmortem import (
 
 
 def save_validated_diagnosis(result: InvestigationResult) -> bool:
+    if result.cached:
+        return True
     diagnosis = result.investigation
     if result.status != "success" or not result.validation.is_valid or diagnosis is None:
         return False
@@ -44,6 +46,10 @@ def save_validated_diagnosis(result: InvestigationResult) -> bool:
     )
     snapshot = summary.model_dump(mode="json", exclude={"completed_at"})
     snapshot["checks"] = [check.model_dump(mode="json") for check in summarize_investigation_checks(result.investigation_trace)]
+    if result.evidence_fingerprint:
+        snapshot["evidence_fingerprint"] = result.evidence_fingerprint
+    if result.token_usage:
+        snapshot["token_usage"] = result.token_usage
     save_incident_investigation(result.incident_id, summary.completed_at, snapshot)
     return True
 

@@ -3,6 +3,7 @@ import logging
 import os
 from typing import Any, Dict, Optional, Type
 from pydantic import BaseModel
+from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential_jitter
 
 from app.config import (
     GEMINI_API_KEY,
@@ -49,10 +50,20 @@ def sanitize_schema_for_gemini(schema_or_model: Any) -> Any:
     return _strip(raw)
 
 
+def _is_transient_gemini_error(exc: BaseException) -> bool:
+    """Retry only transient rate limits, timeouts, and 5xx server failures."""
+    if isinstance(exc, (ProviderRateLimitError, ProviderTimeoutError)):
+        return True
+    if isinstance(exc, ProviderResponseError):
+        msg = str(exc).lower()
+        return any(tok in msg for tok in ("http 500", "http 502", "http 503", "http 504", "unavailable", "server error"))
+    return False
+
+
 class GeminiProvider(LLMProvider):
     """
     Google Gemini provider implementing LLMProvider using the official `google-genai` SDK.
-    Supports structured output schema generation, robust error mapping, and model verification.
+    Supports structured output schema generation, transient retries, token telemetry, and error mapping.
     """
 
     def __init__(
@@ -61,6 +72,8 @@ class GeminiProvider(LLMProvider):
         model_name: Optional[str] = None,
         timeout_seconds: Optional[float] = None,
         client: Optional[Any] = None,
+        max_retries: int = 3,
+        retry_initial_wait: float = 0.25,
     ):
         self._model_name = (
             model_name
@@ -73,6 +86,9 @@ class GeminiProvider(LLMProvider):
             if timeout_seconds is not None
             else float(os.getenv("GEMINI_REQUEST_TIMEOUT_SECONDS", GEMINI_REQUEST_TIMEOUT_SECONDS))
         )
+        self._max_retries = max(1, max_retries)
+        self._retry_initial_wait = max(0.0, retry_initial_wait)
+        self.last_token_usage: Optional[Dict[str, int]] = None
 
         resolved_api_key = api_key or os.getenv("GEMINI_API_KEY")
 
@@ -119,26 +135,11 @@ class GeminiProvider(LLMProvider):
     def client(self) -> Any:
         return self._client
 
-    def generate_investigation(
-        self,
-        prompt: str,
-        system_instruction: str,
-        response_schema: Type[BaseModel],
-    ) -> Dict[str, Any]:
-        """
-        Invoke Gemini model using GenerateContentConfig with structured JSON schema.
-        """
-        from google.genai import types, errors
-
-        config = types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            response_mime_type="application/json",
-            response_schema=sanitize_schema_for_gemini(response_schema),
-            temperature=0.1,
-        )
+    def _invoke_generate_once(self, prompt: str, config: Any) -> Any:
+        from google.genai import errors
 
         try:
-            response = self._client.models.generate_content(
+            return self._client.models.generate_content(
                 model=self._model_name,
                 contents=prompt,
                 config=config,
@@ -159,6 +160,48 @@ class GeminiProvider(LLMProvider):
             raise ProviderResponseError(
                 f"Gemini API request failed: {exc}"
             ) from exc
+
+    @staticmethod
+    def _extract_token_usage(response: Any) -> Optional[Dict[str, int]]:
+        usage = getattr(response, "usage_metadata", None)
+        if usage is None:
+            return None
+        stats: Dict[str, int] = {}
+        for field in ("prompt_token_count", "candidates_token_count", "total_token_count"):
+            val = getattr(usage, field, None)
+            if isinstance(val, int):
+                stats[field] = val
+        return stats or None
+
+    def generate_investigation(
+        self,
+        prompt: str,
+        system_instruction: str,
+        response_schema: Type[BaseModel],
+    ) -> Dict[str, Any]:
+        """
+        Invoke Gemini model using GenerateContentConfig with structured JSON schema
+        and bounded exponential backoff on transient failures.
+        """
+        from google.genai import types
+
+        config = types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            response_mime_type="application/json",
+            response_schema=sanitize_schema_for_gemini(response_schema),
+            temperature=0.1,
+        )
+
+        retrying = Retrying(
+            stop=stop_after_attempt(self._max_retries),
+            wait=wait_exponential_jitter(initial=self._retry_initial_wait, max=4.0),
+            retry=retry_if_exception(_is_transient_gemini_error),
+            reraise=True,
+        )
+        response = retrying(self._invoke_generate_once, prompt, config)
+        self.last_token_usage = self._extract_token_usage(response)
+        if self.last_token_usage:
+            logger.info("Gemini usage for %s: %s", self._model_name, self.last_token_usage)
 
         if not response or not getattr(response, "text", None):
             raise ProviderResponseError("Gemini returned an empty or missing response text.")

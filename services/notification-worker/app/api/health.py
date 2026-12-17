@@ -9,8 +9,9 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 
 from app.metrics import notifications_queued_total, notifications_queue_failed_total
-from app.schemas import NotificationJob
+from app.schemas import NotificationJob, NotificationStatus
 from app.db.database import get_connection
+from app.db.repository import create_notification
 from app.queue.redis_client import connect_redis, enqueue_notification
 
 router = APIRouter()
@@ -59,11 +60,27 @@ def health_redis():
 
 @router.post("/notifications", status_code=202, tags=["queue"])
 def submit_notification(job: NotificationJob):
-    """Validate the job and push it onto the Redis queue.
+    """Persist PENDING in PostgreSQL first (outbox durability), then push onto Redis.
 
     Returns 202 Accepted. The actual processing is done by the worker loop.
     This endpoint NEVER processes the notification itself.
     """
+    try:
+        create_notification(
+            event_id=job.event_id,
+            order_id=job.order_id,
+            recipient=job.recipient,
+            notification_type=job.notification_type.value,
+            message=job.message,
+            status=NotificationStatus.PENDING.value,
+        )
+    except Exception as exc:
+        notifications_queue_failed_total.inc()
+        raise HTTPException(
+            status_code=503,
+            detail=f"Database unavailable — cannot persist notification job: {exc}",
+        )
+
     try:
         client = connect_redis()
     except Exception as exc:

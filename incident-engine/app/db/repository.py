@@ -80,6 +80,89 @@ def create_incident(
                 "last_seen_at": row[11],
             }
 
+
+def upsert_open_incident_with_alert(
+    candidate_incident_id: str,
+    service: str,
+    alert_name: str,
+    severity: str,
+    title: str,
+    description: Optional[str] = None,
+    evidence: Optional[Dict[str, Any]] = None,
+    alert_status: str = "firing",
+    alert_value: Optional[str] = None,
+    raw_payload: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Atomically create a new OPEN incident or correlate into the active one using a xact advisory lock."""
+    evidence_json = json.dumps(evidence) if evidence else None
+    payload_json = json.dumps(raw_payload) if raw_payload else None
+    lock_key = f"faultforge:incident:{service}:{alert_name}"
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0));", (lock_key,))
+            cur.execute("""
+                SELECT id, incident_id, service, alert_name, severity, status,
+                       title, description, evidence, occurrences, detected_at, last_seen_at
+                FROM incidents
+                WHERE service = %s AND alert_name = %s AND status = 'OPEN'
+                ORDER BY id DESC
+                LIMIT 1
+                FOR UPDATE;
+            """, (service, alert_name))
+            existing = cur.fetchone()
+            if existing:
+                cur.execute("""
+                    UPDATE incidents
+                    SET occurrences = occurrences + 1,
+                        last_seen_at = CURRENT_TIMESTAMP,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = %s
+                    RETURNING id, incident_id, service, alert_name, severity, status,
+                              title, description, evidence, occurrences, detected_at, last_seen_at;
+                """, (existing[0],))
+                row = cur.fetchone()
+                created = False
+            else:
+                cur.execute("""
+                    INSERT INTO incidents (
+                        incident_id, service, alert_name, severity, status,
+                        title, description, evidence, occurrences
+                    )
+                    VALUES (%s, %s, %s, %s, 'OPEN', %s, %s, %s, 1)
+                    RETURNING id, incident_id, service, alert_name, severity, status,
+                              title, description, evidence, occurrences, detected_at, last_seen_at;
+                """, (
+                    candidate_incident_id, service, alert_name, severity,
+                    title, description, evidence_json,
+                ))
+                row = cur.fetchone()
+                created = True
+
+            resolved_incident_id = row[1]
+            cur.execute("""
+                INSERT INTO incident_alerts (
+                    incident_id, alert_name, service, severity, status, value, raw_payload
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s);
+            """, (
+                resolved_incident_id, alert_name, service, severity, alert_status, alert_value, payload_json
+            ))
+            return {
+                "created": created,
+                "id": row[0],
+                "incident_id": resolved_incident_id,
+                "service": row[2],
+                "alert_name": row[3],
+                "severity": row[4],
+                "status": row[5],
+                "title": row[6],
+                "description": row[7],
+                "evidence": row[8],
+                "occurrences": row[9],
+                "detected_at": row[10],
+                "last_seen_at": row[11],
+            }
+
 def create_incident_alert(
     incident_id: str,
     alert_name: str,
@@ -131,6 +214,89 @@ def correlate_incident(incident_id: str) -> Dict[str, Any]:
             return {
                 "id": row[0],
                 "incident_id": row[1],
+                "service": row[2],
+                "alert_name": row[3],
+                "severity": row[4],
+                "status": row[5],
+                "title": row[6],
+                "description": row[7],
+                "evidence": row[8],
+                "occurrences": row[9],
+                "detected_at": row[10],
+                "last_seen_at": row[11],
+            }
+
+
+def upsert_open_incident_with_alert(
+    candidate_incident_id: str,
+    service: str,
+    alert_name: str,
+    severity: str,
+    title: str,
+    description: Optional[str] = None,
+    evidence: Optional[Dict[str, Any]] = None,
+    alert_status: str = "firing",
+    alert_value: Optional[str] = None,
+    raw_payload: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Atomically create a new OPEN incident or correlate into the active one using a xact advisory lock."""
+    evidence_json = json.dumps(evidence) if evidence else None
+    payload_json = json.dumps(raw_payload) if raw_payload else None
+    lock_key = f"faultforge:incident:{service}:{alert_name}"
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0));", (lock_key,))
+            cur.execute("""
+                SELECT id, incident_id, service, alert_name, severity, status,
+                       title, description, evidence, occurrences, detected_at, last_seen_at
+                FROM incidents
+                WHERE service = %s AND alert_name = %s AND status = 'OPEN'
+                ORDER BY id DESC
+                LIMIT 1
+                FOR UPDATE;
+            """, (service, alert_name))
+            existing = cur.fetchone()
+            if existing:
+                cur.execute("""
+                    UPDATE incidents
+                    SET occurrences = occurrences + 1,
+                        last_seen_at = CURRENT_TIMESTAMP,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = %s
+                    RETURNING id, incident_id, service, alert_name, severity, status,
+                              title, description, evidence, occurrences, detected_at, last_seen_at;
+                """, (existing[0],))
+                row = cur.fetchone()
+                created = False
+            else:
+                cur.execute("""
+                    INSERT INTO incidents (
+                        incident_id, service, alert_name, severity, status,
+                        title, description, evidence, occurrences
+                    )
+                    VALUES (%s, %s, %s, %s, 'OPEN', %s, %s, %s, 1)
+                    RETURNING id, incident_id, service, alert_name, severity, status,
+                              title, description, evidence, occurrences, detected_at, last_seen_at;
+                """, (
+                    candidate_incident_id, service, alert_name, severity,
+                    title, description, evidence_json,
+                ))
+                row = cur.fetchone()
+                created = True
+
+            resolved_incident_id = row[1]
+            cur.execute("""
+                INSERT INTO incident_alerts (
+                    incident_id, alert_name, service, severity, status, value, raw_payload
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s);
+            """, (
+                resolved_incident_id, alert_name, service, severity, alert_status, alert_value, payload_json
+            ))
+            return {
+                "created": created,
+                "id": row[0],
+                "incident_id": resolved_incident_id,
                 "service": row[2],
                 "alert_name": row[3],
                 "severity": row[4],

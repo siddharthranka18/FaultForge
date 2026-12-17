@@ -612,3 +612,83 @@ def test_investigate_api_endpoint_success_and_errors():
         resp_504 = client.post(f"/api/v1/incidents/{incident_id}/investigate")
         assert resp_504.status_code == 504
         assert "Timed Out" in resp_504.json()["detail"]
+
+
+def test_gemini_provider_retries_transient_429_and_records_tokens():
+    """Verify GeminiProvider retries transient 429 rate-limit errors and captures usage metadata."""
+    import json
+    from google.genai import errors
+
+    mock_client = MagicMock()
+    provider = GeminiProvider(api_key="test-key", client=mock_client, max_retries=3, retry_initial_wait=0.01)
+
+    ok_resp = MagicMock()
+    ok_resp.text = json.dumps({
+        "incident_id": "inc-retry-1",
+        "suspected_root_cause": "Gateway 503",
+        "supporting_evidence_ids": ["evi-1"],
+        "supporting_evidence": [{"evidence_id": "evi-1", "observed_value": 5}],
+        "alternative_hypotheses": [],
+        "confidence": "HIGH",
+        "confidence_justification": "Observed gateway 503s",
+        "missing_evidence": [],
+        "recommended_next_action": "Check upstream gateway status",
+    })
+    ok_resp.usage_metadata = MagicMock(prompt_token_count=100, candidates_token_count=40, total_token_count=140)
+
+    mock_client.models.generate_content.side_effect = [
+        errors.ClientError(code=429, response_json={"error": {"message": "Rate limit reached"}}),
+        ok_resp,
+    ]
+
+    result = provider.generate_investigation("prompt", "sys", StructuredInvestigationOutput)
+    assert result["incident_id"] == "inc-retry-1"
+    assert mock_client.models.generate_content.call_count == 2
+    assert provider.last_token_usage == {"prompt_token_count": 100, "candidates_token_count": 40, "total_token_count": 140}
+
+
+def test_investigate_incident_uses_cache_for_unchanged_evidence():
+    """Verify investigate_incident returns cached diagnosis when evidence fingerprint matches."""
+    from app.investigation.service import compute_evidence_fingerprint
+
+    evidence = [
+        {"evidence_id": "evi-1", "evidence_type": "metric", "value": 8, "timestamp": "2026-12-17T00:00:00Z"},
+    ]
+    context = {
+        "incident_id": "inc-cache-1",
+        "service": "payments-service",
+        "alert_name": "HighPaymentFailureRate",
+        "severity": "critical",
+        "title": "High failure rate",
+        "description": "Test",
+        "status": "OPEN",
+        "occurrences": 1,
+        "observed_evidence": evidence,
+    }
+    fp = compute_evidence_fingerprint(evidence, iterative=True, max_turns=4, strict=True)
+    saved_row = {
+        "completed_at": datetime.now(timezone.utc),
+        "provider": "google-gemini",
+        "model": "gemini-3.5-flash-lite",
+        "summary": "Upstream gateway 503 outage",
+        "confidence": "HIGH",
+        "confidence_justification": "Cited metric evi-1",
+        "evidence_ids": ["evi-1"],
+        "alternative_hypotheses": [],
+        "missing_evidence": [],
+        "recommended_next_action": "Verify gateway recovery",
+        "evidence_fingerprint": fp,
+        "token_usage": {"total_token_count": 200},
+    }
+
+    with (
+        patch("app.investigation.service.build_rca_investigation_context", return_value=context),
+        patch("app.db.repository.get_latest_incident_investigation", return_value=saved_row),
+        patch("app.investigation.agent.DiagnosticAgent") as mock_agent_cls,
+    ):
+        result = investigate_incident("inc-cache-1")
+
+    assert result.cached is True
+    assert result.investigation.suspected_root_cause == "Upstream gateway 503 outage"
+    assert result.token_usage == {"total_token_count": 200}
+    mock_agent_cls.assert_not_called()

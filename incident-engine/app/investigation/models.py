@@ -290,6 +290,9 @@ class InvestigationResult(BaseModel):
     model: str = Field("gemini-3.5-flash-lite", description="LLM model identifier")
     observed_evidence_count: int = Field(0, description="Total observed evidence records available in context")
     postmortem_saved: Optional[bool] = Field(None, description="Whether the public API saved this result for postmortems")
+    cached: bool = Field(False, description="True if served from a cached validated investigation for unchanged evidence")
+    evidence_fingerprint: Optional[str] = Field(None, description="SHA-256 fingerprint of the observed evidence snapshot")
+    token_usage: Optional[Dict[str, int]] = Field(None, description="LLM token usage summary when available")
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),
         description="Investigation completion timestamp"
@@ -314,4 +317,8 @@ class InvestigationRequest(BaseModel):
         ge=1,
         le=10,
         description="Maximum diagnostic turns allowed before requiring final diagnosis"
+    )
+    force_refresh: bool = Field(
+        False,
+        description="If True, bypass cached diagnosis and run a fresh investigation"
     )

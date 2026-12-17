@@ -1,9 +1,36 @@
-import psycopg
+import os
+import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
+import psycopg
+from psycopg_pool import ConnectionPool
 from app import config
 
 _worker_session: ContextVar[psycopg.Connection | None] = ContextVar("notification_worker_session", default=None)
+
+_pool_lock = threading.Lock()
+_pool: ConnectionPool | None = None
+_pool_key: tuple[str, str] | None = None
+
+
+def _get_api_pool() -> ConnectionPool:
+    global _pool, _pool_key
+    dsn = config.DATABASE_URL
+    pgoptions = os.getenv("PGOPTIONS", "")
+    key = (dsn, pgoptions)
+    with _pool_lock:
+        if _pool is None or _pool_key != key:
+            if _pool is not None:
+                _pool.close()
+            _pool = ConnectionPool(
+                conninfo=dsn,
+                min_size=1,
+                max_size=10,
+                timeout=5.0,
+                open=True,
+            )
+            _pool_key = key
+        return _pool
 
 
 @contextmanager
@@ -26,11 +53,17 @@ def worker_queue_guard():
 
 @contextmanager
 def get_connection():
-    """Use the worker's guarded session for its transactions, or open an API connection."""
+    """Use the worker's guarded session for its transactions, or borrow from the API pool."""
     guarded = _worker_session.get()
     if guarded is not None:
         with guarded.transaction():
             yield guarded
         return
-    with psycopg.connect(config.DATABASE_URL) as conn:
-        yield conn
+    with _get_api_pool().connection() as conn:
+        try:
+            yield conn
+        except Exception:
+            conn.rollback()
+            raise
+        else:
+            conn.commit()

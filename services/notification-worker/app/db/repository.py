@@ -128,3 +128,21 @@ def get_notifications(limit: int = 100) -> List[tuple]:
                 (limit,),
             )
             return cur.fetchall()
+
+
+def get_stale_pending_notifications(older_than_seconds: int = 60, limit: int = 50) -> List[tuple]:
+    """Return PENDING notifications older than the threshold for outbox sweep recovery."""
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT {_SELECT_COLUMNS}
+                FROM notifications
+                WHERE status = 'PENDING'
+                  AND updated_at < CURRENT_TIMESTAMP - make_interval(secs => %s)
+                ORDER BY id ASC
+                LIMIT %s;
+                """,
+                (older_than_seconds, limit),
+            )
+            return cur.fetchall()

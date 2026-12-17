@@ -34,11 +34,17 @@ class QueueTelemetry:
                 depth = redis.llen(config.REDIS_QUEUE)
                 inflight = redis.llen(config.REDIS_INFLIGHT)
                 heartbeat = redis.exists(config.WORKER_HEARTBEAT_KEY)
+                delayed = redis.zcard(config.REDIS_DELAYED)
+                dlq = redis.llen(config.REDIS_DLQ)
         except RedisError:
             return
         yield GaugeMetricFamily("notification_queue_depth", "Jobs waiting in the Redis notification queue", value=depth)
         yield GaugeMetricFamily("notification_inflight_depth", "Claimed notification jobs awaiting acknowledgement", value=inflight)
         yield GaugeMetricFamily("notification_worker_heartbeat_up", "Whether a notification worker has refreshed its Redis heartbeat recently", value=heartbeat)
+        if isinstance(delayed, (int, float)):
+            yield GaugeMetricFamily("notification_delayed_depth", "Notification retries waiting for exponential backoff", value=delayed)
+        if isinstance(dlq, (int, float)):
+            yield GaugeMetricFamily("notification_dlq_depth", "Poison-pill or invalid jobs in the dead-letter queue", value=dlq)
 
 @app.get("/metrics")
 def metrics():

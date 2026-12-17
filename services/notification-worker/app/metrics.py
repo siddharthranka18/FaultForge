@@ -36,3 +36,8 @@ notification_processing_delay_seconds_total = Counter(
     "notification_processing_delay_seconds_total",
     "Seconds spent in the controlled notification job processing delay",
 )
+
+notifications_dlq_total = Counter(
+    "notifications_dlq_total",
+    "Total number of notification jobs moved to the dead-letter queue",
+)
