@@ -50,18 +50,18 @@ flowchart LR
 ### How an Incident Flows End-to-End
 
 1. **Fault & Metrics:** A fault is triggered in `orders-service`, `payments-service`, or `notification-worker`. Services expose Prometheus counters and gauges (including multiprocess metrics for the split notification API + worker).
-2. **Detection & Correlation:** `PrometheusAlertPoller` polls Prometheus every `10s` (alongside push webhooks at `POST /api/v1/alerts`), deduplicates ongoing episodes across restarts, and opens/correlates incidents in PostgreSQL.
+2. **Detection & Correlation:** `PrometheusAlertPoller` polls Prometheus every `10s` (alongside push webhooks at `POST /api/v1/alerts`), deduplicates ongoing episodes across restarts, and atomically opens or correlates incidents in PostgreSQL (`pg_advisory_xact_lock`).
 3. **Evidence Snapshot:** `EvidenceCollector` queries service-specific PromQL expressions and persists immutable `incident_evidence` records in PostgreSQL.
-4. **Bounded Investigation:** `DiagnosticAgent` runs a LangGraph loop backed by `GeminiProvider` and `DiagnosticToolRegistry`, calling read-only checks (e.g., `/health/db` to distinguish DB outages from healthy scrapes) and validating citations via `validate_investigation_result()`.
+4. **Bounded Investigation:** `DiagnosticAgent` runs a LangGraph loop backed by `GeminiProvider` (with `tenacity` backoff and diagnosis caching) and `DiagnosticToolRegistry`, calling read-only checks (e.g., `/health/db` to distinguish DB outages from healthy scrapes) and validating citations via `validate_investigation_result()`.
 5. **Recovery & Postmortem:** After the fault clears, the smoke runner verifies a healthy request succeeds and Prometheus resolves the alert; `GET /api/v1/incidents/{id}/postmortem` assembles the chronological timeline, peak impact metrics, checks, diagnosis, and recovery proof.
 
 ---
 
 ## Key Capabilities
 
-- **Autonomous Iterative RCA (`incident-engine`):** LangGraph `StateGraph` (`investigate -> execute_tool -> finalize / force_finalize`) with structured JSON outputs (`google-genai`) and strict security guardrails (`SecurityViolationError` on shell/remediation keywords, PromQL token filtering, and endpoint allowlists).
-- **Crash-Safe Notification Pipeline (`notification-worker`):** Uses Redis `BLMOVE` into a `:inflight` list, an atomic Lua retry script, a PostgreSQL session advisory lock (`pg_try_advisory_lock`), DB `ON CONFLICT (event_id) DO NOTHING`, and `SHA-256(event_id)` `Idempotency-Key` headers—tested by killing the worker mid-flight before and after provider acceptance.
-- **Restart-Resilient Incident Lifecycle:** Persisted Prometheus `episode_id` tracking prevents duplicate alert storms across restarts and auto-resolves open incidents if an alert cleared while the engine was offline.
+- **Autonomous Iterative RCA (`incident-engine`):** LangGraph `StateGraph` (`investigate -> execute_tool -> finalize / force_finalize`) with structured JSON outputs (`google-genai`), `tenacity` retries on transient `429`/timeout/`5xx` errors, token usage capture, SHA-256 `evidence_fingerprint` diagnosis caching, and strict security guardrails (`SecurityViolationError` on shell/remediation keywords, PromQL token filtering, and endpoint allowlists).
+- **Crash-Safe Notification Pipeline (`notification-worker`):** Uses Redis AOF (`appendonly yes`), a DB-first outbox (`POST /notifications` persists `PENDING` in PostgreSQL before Redis enqueue + periodic outbox sweeper), Redis `BLMOVE` into `:inflight`, exponential retry backoff via a `:delayed` ZSET + atomic Lua scripts, a `:dlq` for invalid/poison-pill jobs, a PostgreSQL session advisory lock (`pg_try_advisory_lock`), and `SHA-256(event_id)` `Idempotency-Key` headers—tested by killing the worker mid-flight before and after provider acceptance.
+- **Restart-Resilient Incident Lifecycle & Pooling:** Persisted Prometheus `episode_id` tracking (with indexed `incident_alerts` queries and bounded LRU cache) prevents duplicate alert storms across restarts, `pg_advisory_xact_lock` prevents concurrent alert creation races, and `psycopg_pool.ConnectionPool` pools database connections across all services.
 - **Built-in Benchmark & Smoke Harness:** Runs all 7 failure scenarios end-to-end in isolated PostgreSQL schemas (`ff_suite_*`) and a dedicated Redis queue/Prometheus container so your dev data stays untouched.
 
 ---
@@ -72,10 +72,10 @@ flowchart LR
 | :--- | :--- | :--- |
 | **`orders-service`** | `8001` | Order creation API; simulates DB connection slot exhaustion (`503`) and processing deadline timeouts (`504`). |
 | **`payments-service`** | `8002` | Payment lifecycle API calling `orders-service` and a payment gateway; exposes `/health/db` and `payment_database_up`. |
-| **`notification-worker`** | `8003` (API) + Worker | Split FastAPI producer (`202 Accepted` -> Redis) and standalone background consumer with Redis heartbeat & multiprocess `/metrics`. |
+| **`notification-worker`** | `8003` (API) + Worker | Split FastAPI producer (`PENDING` outbox -> Redis, `202 Accepted`) and standalone background consumer with Redis heartbeat, backoff/DLQ & multiprocess `/metrics`. |
 | **`incident-engine`** | `8004` | Alert poller/webhook receiver, evidence collector, LangGraph + Gemini RCA engine, postmortem API, and dashboard. |
 | **PostgreSQL 16** | `15433` | Stores service tables (`orders`, `payments`, `notifications`) and incident/evidence/investigation/evaluation tables. |
-| **Redis 7** | `6379` | Backs `notification_jobs`, `:inflight` crash-recovery list, and worker heartbeats. |
+| **Redis 7 (AOF)** | `6379` | Backs `notification_jobs`, `:inflight` crash-recovery list, `:delayed` backoff ZSET, `:dlq`, and worker heartbeats. |
 | **Prometheus** | `9090` | Scrapes all services every `5s` and evaluates 9 alert rules in `observability/prometheus/alerts.yml`. |
 
 ---
@@ -203,7 +203,7 @@ Set-Location incident-engine
 | `GET` | `/api/v1/incidents` | Lists incidents (`state=OPEN\|RESOLVED`, `limit`, `offset`). |
 | `GET` | `/api/v1/incidents/{id}` | Returns full incident timeline, evidence, impact, checks, and diagnosis. |
 | `POST` | `/api/v1/incidents/{id}/evidence/collect` | Snapshots live Prometheus metrics into `incident_evidence`. |
-| `POST` | `/api/v1/incidents/{id}/investigate` | Runs LangGraph + Gemini RCA (`strict`, `iterative`, `max_turns` query params). |
+| `POST` | `/api/v1/incidents/{id}/investigate` | Runs LangGraph + Gemini RCA (cached by evidence fingerprint; `strict`, `iterative`, `max_turns`, `force_refresh` query params). |
 | `POST` | `/api/v1/incidents/{id}/resolve` | Marks an `OPEN` incident `RESOLVED`. |
 | `GET` | `/api/v1/incidents/{id}/postmortem` | Returns resolved postmortem report (`404` unknown, `409` if still `OPEN`). |
 | `GET` | `/api/v1/benchmarks` & `/{run_id}` | Lists and loads benchmark/smoke JSON reports. |
@@ -212,7 +212,13 @@ Set-Location incident-engine
 
 ## Running Tests
 
-With PostgreSQL and Prometheus running (`docker compose up -d postgres redis prometheus`), run the Incident Engine test suite against an ephemeral schema:
+**1. Notification Worker unit tests** (no Docker required; mocks Redis & PostgreSQL):
+
+```powershell
+.\services\notification-worker\.venv\Scripts\python.exe -m pytest services/notification-worker/tests -q
+```
+
+**2. Incident Engine full integration & unit suite** — with PostgreSQL and Prometheus running (`docker compose up -d postgres redis prometheus`), run against an ephemeral schema:
 
 ```powershell
 Set-Location incident-engine
