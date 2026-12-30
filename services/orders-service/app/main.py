@@ -2,6 +2,7 @@ import os
 import time
 
 from psycopg.errors import TooManyConnections
+from psycopg import Error as DatabaseError
 from psycopg import OperationalError
 from fastapi import FastAPI, HTTPException
 from prometheus_fastapi_instrumentator import Instrumentator
@@ -9,6 +10,7 @@ from app.metrics import (
     orders_created_total, orders_failed_total,
     orders_db_connection_rejections_total, orders_processing_timeouts_total,
 )
+from app.db.database import get_connection
 from app.db.repository import (
     create_order,
     get_orders,
@@ -40,6 +42,16 @@ def health_check():
         "status": "ok",
         "service": "orders-service"
     }
+
+
+@app.get("/health/db")
+def database_readiness():
+    try:
+        with get_connection() as connection:
+            connection.execute("SELECT id FROM orders LIMIT 0")
+    except (DatabaseError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail="Orders database unavailable") from exc
+    return {"status": "ok", "service": "orders-service"}
 
 
 @app.post("/orders")

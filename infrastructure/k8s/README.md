@@ -1,0 +1,127 @@
+# Orders and PostgreSQL on local Kubernetes
+
+This lab uses a single K3s node in Docker Desktop, managed by k3d. Docker Desktop's built-in Kubernetes switch can stay off. Look for `k3d-faultforge-server-0` in **Containers**. Use kubectl to see the Pods inside it.
+
+```text
+Windows browser → 127.0.0.1:18001 → kubectl port-forward → Orders Pod :8001
+Other Pods      → orders:8001 (Service)                 → Orders Pod :8001
+                                                           ↓
+                                              postgres:5432 (DNS)
+                                                           ↓
+                                              postgres-0 → data-postgres-0
+```
+
+## Return to an existing lab
+
+In PowerShell, start at the repository root. Set the connection file in each new terminal. It contains cluster admin credentials and belongs in the ignored `tmp` directory.
+
+```powershell
+Set-Location D:\FaultForge
+$env:KUBECONFIG = "$PWD\tmp\k8s-lab\config"
+$k3d = ".\tmp\k8s-lab\k3d.exe"
+& $k3d cluster list
+# If stopped, run the next line
+# & $k3d cluster start faultforge
+kubectl config current-context
+kubectl -n faultforge get pods,svc,pvc,jobs
+```
+
+Expect `k3d-faultforge`, two ready Pods, a completed Job and a bound claim. A completed Job Pod showing `0/1` is normal. If a port-forward is already running, open [Swagger](http://127.0.0.1:18001/docs) or [orders](http://127.0.0.1:18001/orders). Otherwise, leave this command running in its own terminal.
+
+```powershell
+kubectl -n faultforge port-forward --address 127.0.0.1 service/orders 18001:8001
+```
+
+The forward selects one Pod. Restart the forward after replacing that Pod. Other Pods use the stable Service address `http://orders:8001`.
+
+## Try a request
+
+In a second terminal, create an order and retrieve it by ID.
+
+```powershell
+$url = 'http://127.0.0.1:18001'
+$body = @{customer_id='demo'; product_id='mouse'; quantity=1; total_amount=20} | ConvertTo-Json
+$order = Invoke-RestMethod "$url/orders" -Method Post -ContentType application/json -Body $body
+Invoke-RestMethod "$url/orders/$($order.id)"
+```
+
+## Test recovery
+
+From the repo root with the lab kubeconfig selected, run the following in PowerShell. This creates one order and restarts each workload in turn. Expect brief downtime during the database restart.
+
+```powershell
+.\infrastructure\k8s\test-persistence.ps1
+```
+
+The test calls Orders through cluster DNS, checks that each Pod UID changes, verifies the volume identity, then retrieves the same customer and order ID after each rollout. The StatefulSet reuses the name `postgres-0` even when its UID changes.
+
+To free memory, stop the port-forward with Ctrl+C in its terminal and stop the cluster. A background forward also ends when its target Pod goes away.
+
+```powershell
+& $k3d cluster stop faultforge
+```
+
+The local volume survives Pod replacement and cluster stop/start. Deleting this cluster, namespace or claim can destroy the lab data. This single-node setup provides no redundancy or backup. Docker stores images and node data in its existing disk image, separately from the Compose database.
+
+## First-time setup on a new machine
+
+Use Windows x64, Docker Desktop running Linux containers, kubectl and PowerShell. Run these blocks from the repository root in order. Stop and inspect any errors before continuing.
+
+### 1. Create a node
+
+The node runs the control plane and workloads together. CoreDNS provides service discovery. The default local-path provisioner supplies storage. The Kubernetes API listens on loopback.
+
+```powershell
+New-Item -ItemType Directory -Force tmp/k8s-lab | Out-Null
+$k3d = ".\tmp\k8s-lab\k3d.exe"
+$env:KUBECONFIG = "$PWD\tmp\k8s-lab\config"
+Invoke-WebRequest https://github.com/k3d-io/k3d/releases/download/v5.9.0/k3d-windows-amd64.exe -OutFile $k3d
+if ((Get-FileHash $k3d).Hash -ne '49d0b9c796f5b8ba6f58a1dd5469e8b7b34bf9b6ce9078633eedb2789680a034') { throw 'Unexpected k3d binary' }
+& $k3d cluster create faultforge --image rancher/k3s:v1.34.13-k3s1 --api-port 127.0.0.1:6550 --no-lb --k3s-arg '--disable=traefik,servicelb,metrics-server@server:0' --kubeconfig-update-default=false --kubeconfig-switch-context=false --timeout 240s
+& $k3d kubeconfig get faultforge | Set-Content -Encoding ascii $env:KUBECONFIG
+kubectl get nodes
+kubectl get storageclass
+```
+
+### 2. Build and import Orders
+
+The node has its own container runtime. Import the image so the Job and Deployment can use it without a registry. Kubernetes pulls PostgreSQL 16 directly.
+
+```powershell
+docker build -t faultforge-orders:lab ./services/orders-service
+& $k3d image import -c faultforge --mode direct faultforge-orders:lab
+```
+
+After a code change, repeat both commands and run `kubectl -n faultforge rollout restart deployment/orders`. The fixed local tag uses `imagePullPolicy: Never`.
+
+### 3. Start PostgreSQL
+
+The namespace groups lab resources. The Secret script generates separate admin and application passwords and reuses the existing Secret on subsequent runs. PostgreSQL runs the bootstrap SQL only on an empty volume. Orders uses the non-superuser role and receives only its own password.
+
+```powershell
+kubectl apply -f infrastructure/k8s/namespace.yaml
+.\infrastructure\k8s\create-secret.ps1
+kubectl apply -f infrastructure/k8s/postgres.yaml
+kubectl -n faultforge rollout status statefulset/postgres --timeout=300s
+kubectl -n faultforge get pvc
+```
+
+### 4. Create the table and deploy Orders
+
+The ConfigMap points the application at `postgres:5432`. The Job runs `python -m app.db.init_db` once. Wait for it to complete before deploying the API. The Deployment maintains one replica. Its liveness probe checks `/health`. The readiness probe checks `/health/db` so the Service can exclude a Pod that cannot query the table.
+
+```powershell
+kubectl apply -f infrastructure/k8s/orders-init.yaml
+kubectl -n faultforge wait --for=condition=complete job/orders-init --timeout=180s
+kubectl -n faultforge logs job/orders-init
+kubectl apply -f infrastructure/k8s/orders.yaml
+kubectl -n faultforge rollout status deployment/orders --timeout=180s
+```
+
+Start the port-forward at the top of this guide. If a Pod stays pending or unready, inspect the events and logs.
+
+```powershell
+kubectl -n faultforge get events --sort-by=.lastTimestamp
+kubectl -n faultforge describe pod postgres-0
+kubectl -n faultforge logs deployment/orders --tail=30
+```

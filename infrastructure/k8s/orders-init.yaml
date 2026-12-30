@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orders-db
+  namespace: faultforge
+data:
+  DATABASE_URL: postgresql://orders@postgres:5432/faultforge?connect_timeout=2
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: orders-init
+  namespace: faultforge
+spec:
+  backoffLimit: 4
+  activeDeadlineSeconds: 180
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+        - name: init
+          image: faultforge-orders:lab
+          imagePullPolicy: Never
+          command: ["python", "-m", "app.db.init_db"]
+          envFrom:
+            - configMapRef:
+                name: orders-db
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: orders-password
+          resources:
+            requests: {cpu: 50m, memory: 48Mi}
+            limits: {memory: 128Mi}
