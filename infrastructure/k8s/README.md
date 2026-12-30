@@ -45,7 +45,38 @@ $order = Invoke-RestMethod "$url/orders" -Method Post -ContentType application/j
 Invoke-RestMethod "$url/orders/$($order.id)"
 ```
 
-## Test recovery
+## Scale Orders and watch Kubernetes replace a Pod
+
+Start with one ready Orders replica and the lab kubeconfig selected. Run this in PowerShell from the repository root.
+
+```powershell
+.\infrastructure\k8s\test-scaling.ps1
+```
+
+To watch the changes live, first open a second PowerShell terminal and run the following.
+
+```powershell
+Set-Location D:\FaultForge
+$env:KUBECONFIG = "$PWD\tmp\k8s-lab\config"
+kubectl -n faultforge get pods -l app=orders -o wide --watch
+```
+
+1. The script asks the Deployment for two replicas. The second Pod reuses the existing image. Its IP becomes a ready Service endpoint when the database readiness check passes.
+2. A client inside the cluster opens 24 separate connections to `http://orders:8001/health/db`. A unique query parameter lets the script count requests in each Pod's logs. Both Pods should receive traffic. The split can vary.
+3. The script deletes the extra Pod while the desired replica count is still two. The ReplicaSet creates a replacement with a new name. After both endpoints are ready, another 24 requests verify routing to both Pods. The test samples traffic before and after replacement and does not measure availability during the transition.
+4. A `finally` block scales back to one replica, including on test errors. If the shell is forcibly closed, check `kubectl -n faultforge get deployment orders` and restore the baseline with `kubectl -n faultforge scale deployment/orders --replicas=1` if necessary.
+
+Inspect the endpoint IPs, recent logs and scheduling events at any time.
+
+```powershell
+kubectl -n faultforge get endpointslices -l kubernetes.io/service-name=orders
+kubectl -n faultforge logs -l app=orders --prefix --tail=30
+kubectl -n faultforge describe deployment orders
+```
+
+The script uses the existing Orders image and reads the database without creating orders. Both replicas share a node. This exercise tests Pod recovery only. Restart the port-forward if its selected Pod disappeared.
+
+## Test database persistence
 
 From the repo root with the lab kubeconfig selected, run the following in PowerShell. This creates one order and restarts each workload in turn. Expect brief downtime during the database restart.
 
