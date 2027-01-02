@@ -1,0 +1,72 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: payments-config
+  namespace: faultforge
+data:
+  DATABASE_URL: postgresql://payments@postgres:5432/faultforge_payments?connect_timeout=2
+  ORDERS_SERVICE_URL: http://orders:8001
+  PAYMENT_GATEWAY_URL: http://127.0.0.1:18005/payments
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: payments-init
+  namespace: faultforge
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 240
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      initContainers:
+        # Only this one-time container receives the PostgreSQL admin password.
+        - name: database
+          image: postgres:16
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: admin-password
+            - name: PAYMENTS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: payments-credentials
+                  key: payments-password
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              psql -X -h postgres -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+              SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname='payments') AS need_role \gset
+              \if :need_role
+                \getenv password PAYMENTS_PASSWORD
+                CREATE ROLE payments LOGIN PASSWORD :'password';
+              \endif
+              SELECT NOT EXISTS (SELECT FROM pg_database WHERE datname='faultforge_payments') AS need_db \gset
+              \if :need_db
+                CREATE DATABASE faultforge_payments OWNER payments;
+              \endif
+              REVOKE CONNECT ON DATABASE faultforge_payments FROM PUBLIC;
+              SQL
+          resources:
+            requests: {cpu: 25m, memory: 16Mi}
+            limits: {memory: 64Mi}
+      containers:
+        - name: schema
+          image: faultforge-payments:lab
+          imagePullPolicy: Never
+          command: ["python", "-m", "app.db.init_db"]
+          envFrom:
+            - configMapRef:
+                name: payments-config
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: payments-credentials
+                  key: payments-password
+          resources:
+            requests: {cpu: 50m, memory: 48Mi}
+            limits: {memory: 128Mi}

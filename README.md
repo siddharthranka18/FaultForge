@@ -98,7 +98,7 @@ Tracked live smoke results in [evaluation/reports/service_smoke_suite_20261130.j
 
 ## Quick Start
 
-For the single-node Kubernetes lab, follow [Orders and PostgreSQL on k3d](infrastructure/k8s/README.md). The steps below run the full project with Compose infrastructure.
+For the single-node Kubernetes lab, start with [Orders and PostgreSQL on k3d](infrastructure/k8s/README.md), then add [Payments and the local gateway](infrastructure/k8s/payments.md). The steps below run the full project with Compose infrastructure.
 
 ### Prerequisites
 

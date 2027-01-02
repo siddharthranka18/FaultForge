@@ -1,5 +1,7 @@
 # Orders and PostgreSQL on local Kubernetes
 
+Once Orders and PostgreSQL are ready, continue to [Phase 3 · Payments and the local gateway](payments.md) to test service discovery, failure propagation and recovery.
+
 This lab uses a single K3s node in Docker Desktop, managed by k3d. Docker Desktop's built-in Kubernetes switch can stay off. Look for `k3d-faultforge-server-0` in **Containers**. Use kubectl to see the Pods inside it.
 
 ```text
