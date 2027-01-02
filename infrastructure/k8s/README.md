@@ -78,6 +78,28 @@ kubectl -n faultforge describe deployment orders
 
 The script uses the existing Orders image and reads the database without creating orders. Both replicas share a node. This exercise tests Pod recovery only. Restart the port-forward if its selected Pod disappeared.
 
+## Measure requests during Pod replacement, scaling and rollout
+
+See the [measured results and request timeline](../../evaluation/reports/k8s_20270102/report.md) and [individual requests](../../evaluation/reports/k8s_20270102/trace.csv) from the single-node lab.
+
+Start with [Payments deployed](payments.md), one ready replica of each API and the lab kubeconfig selected. Use Python 3.12 from the repository root. No new images or Python packages are needed. Run one command at a time, waiting for the previous experiment to finish. The first and third replace Orders Pods. Expect brief interruptions and restart the Orders port-forward afterward.
+
+```powershell
+python -B infrastructure/k8s/experiments.py replacement
+python -B infrastructure/k8s/experiments.py scale
+python -B infrastructure/k8s/experiments.py rollout
+python -B infrastructure/k8s/experiments.py report
+```
+
+1. **Replacement** sends traffic from Payments before deleting the only Orders Pod. The ReplicaSet creates a replacement. The test waits for a new Pod and ready Service endpoint.
+2. **Scale** adds a Payments replica, waits for both endpoints and sends requests from Orders. It counts marked HTTP 200 responses in both API containers' logs, then restores one replica. Measurements cover the two-replica period.
+3. **Rollout** keeps requests running while changing the Orders processing timeout to two seconds. It checks the setting inside the updated Pod, then rolls back to the starting revision and compares the full Pod template. The image stays unchanged.
+4. **Report** reads the latest local JSON for each run and regenerates `report.md` and `trace.csv` in `evaluation/reports/generated/k8s/` without contacting Kubernetes. Check the start times before comparing runs.
+
+The [runner](experiments.py) executes a [read-only HTTP client](probe.py) inside the other service's Pod. It uses Service DNS and a fresh connection for each request. Failed requests are recorded even if Kubernetes restores the desired state. Test completion alone does not imply uninterrupted service.
+
+The runner attempts cleanup on errors. After an interrupted run, check `kubectl -n faultforge get deployments` and `kubectl -n faultforge rollout history deployment/orders`. If the lab is still scaled up, restore one Payments replica. If the temporary timeout is still set, restore the original revision using `kubectl -n faultforge rollout undo deployment/orders --to-revision=<starting-revision>` with the correct revision number.
+
 ## Test database persistence
 
 From the repo root with the lab kubeconfig selected, run the following in PowerShell. This creates one order and restarts each workload in turn. Expect brief downtime during the database restart.
