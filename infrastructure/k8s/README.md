@@ -100,6 +100,23 @@ The [runner](experiments.py) executes a [read-only HTTP client](probe.py) inside
 
 The runner attempts cleanup on errors. After an interrupted run, check `kubectl -n faultforge get deployments` and `kubectl -n faultforge rollout history deployment/orders`. If the lab is still scaled up, restore one Payments replica. If the temporary timeout is still set, restore the original revision using `kubectl -n faultforge rollout undo deployment/orders --to-revision=<starting-revision>` with the correct revision number.
 
+### Trace the Orders handoff
+
+See the [investigation and before/after results](../../evaluation/reports/k8s_20270102/rollout-recovery.md). Orders now keeps the previous Pod while the replacement stays ready for five seconds. The outgoing Pod also waits five seconds before stopping its HTTP listener. The lab uses the native Kubernetes sleep hook available on the tested K3s 1.34 node.
+
+With the local kubeconfig selected, apply the manifest once if upgrading an existing lab. Wait for that rollout to finish so both sides of the experiment have the shutdown hook.
+
+```powershell
+kubectl --context k3d-faultforge apply -f infrastructure/k8s/orders.yaml
+kubectl --context k3d-faultforge -n faultforge rollout status deployment/orders --timeout=180s
+python -B infrastructure/k8s/rollout_trace.py fixed
+python -B infrastructure/k8s/rollout_trace.py repeat
+```
+
+Each run replaces Orders Pods and restores its starting Pod template. Reconnect the Orders port-forward afterward. The trace runs the same HTTP experiment while watching the Orders EndpointSlice and the original Pod's shutdown log. A fixed run fails on client errors or missing readiness and shutdown evidence. The optional `control` label records failures without enforcing those checks. Labels select output folders, not deployment settings.
+
+Inspect `rollout.json`, `endpoints.log` and `shutdown.log` under `evaluation/reports/generated/k8s/<label>/`. Each run replaces the previous files for that label. Endpoint entries use `pod=ready/terminating`. The watcher records client observation times, which can lag actual routing changes.
+
 ## Test database persistence
 
 From the repo root with the lab kubeconfig selected, run the following in PowerShell. This creates one order and restarts each workload in turn. Expect brief downtime during the database restart.
